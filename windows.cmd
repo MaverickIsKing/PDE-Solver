@@ -1,31 +1,22 @@
 @echo off
 setlocal
-rem Build and validate from the project root even if this script is called elsewhere.
+rem Build both CPU programs. The tests load the scene without opening the preview.
 pushd "%~dp0" || exit /b 1
-set "mode=cpu"
-set "preset=vs2026"
-if /I "%~1"=="cuda" (
-    set "mode=cuda"
-    set "preset=vs2026-cuda"
-) else if /I not "%~1"=="cpu" if not "%~1"=="" (
-    echo Usage: windows.cmd [cpu^|cuda]
+if /I not "%~1"=="cpu" if not "%~1"=="" (
+    echo Usage: windows.cmd [cpu]
     popd
     exit /b 2
 )
+cmake --preset vs2026 || goto :failed
+cmake --build --preset vs2026-release --parallel || goto :failed
+ctest --preset vs2026-release || goto :failed
 
-where cmake >nul 2>&1 || (
-    echo CMake 4.2 or newer is required. Open a VS 2026 Developer PowerShell and check PATH.
-    goto :failed
-)
-cmake --preset %preset% || goto :failed
-cmake --build --preset %preset%-release --parallel || goto :failed
-ctest --preset %preset%-release || goto :failed
-
-rem Explicit selection also checks for a real GPU when cuda was requested.
-set "solver=build\%preset%\Release\PDESolver.exe"
-"%solver%" --backend %mode% --method wop --case harmonic --out "results\%mode%-probes" || goto :failed
-"%solver%" --backend %mode% --method wos --case poisson --size 64 --walks 32 --out "results\%mode%-spheres" || goto :failed
-echo Open results\%mode%-probes.bmp and results\%mode%-spheres.bmp to view the two fields.
+rem Write both field estimates. Start the interactive renderer separately.
+set "solver=build\vs2026\Release\PDESolver.exe"
+"%solver%" --method wop --case harmonic --out results\cpu-probes || goto :failed
+"%solver%" --method wos --case poisson --size 64 --walks 32 --out results\cpu-spheres || goto :failed
+echo Open results\cpu-probes.bmp and results\cpu-spheres.bmp to compare fields.
+echo Run build\vs2026\Release\MaverickRenderer.exe for the original preview.
 popd
 exit /b 0
 

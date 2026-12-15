@@ -5,60 +5,65 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Geometry, CPU integration and optional CUDA paths are independent targets.
-option(PDE_ENABLE_CUDA "Compile the optional NVIDIA WoS and WoP module" OFF)
+option(BUILD_RENDERER "Build the original MaverickRenderer preview with MiniFB" ON)
 if(MSVC)
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_library(Geometry geometry/BVH.cpp geometry/Mesh.cpp geometry/BVH.h geometry/FlatBoundary.h)
-target_include_directories(Geometry PUBLIC geometry third_party/glm PRIVATE third_party/tinyobjloader)
+# Both programs use the renderer's OBJ loader, world-space triangles and BVH.
+# Keep windowing and shading out of the solver's link dependencies.
+add_library(Geometry
+    source/BVH.cpp source/SceneObject.cpp source/Primitive.cpp source/Triangle.cpp
+    source/BVH.h source/SceneObject.h source/Primitive.h source/Triangle.h
+    source/Common.h source/Ray.h source/MemoryPool.h)
+target_include_directories(Geometry PUBLIC source glm)
 
-add_library(Walks pde/Solver.cpp pde/Solver.h pde/Probes.h pde/Sampling.h pde/Benchmarks.h)
-target_include_directories(Walks PUBLIC pde)
+add_library(Walks source/PDESolver.cpp source/PDESolver.h source/PDESampler.h)
 target_link_libraries(Walks PUBLIC Geometry)
-
-add_executable(PDESolver pde/main.cpp)
+add_executable(PDESolver source/PDEMain.cpp)
 target_link_libraries(PDESolver PRIVATE Walks)
 
-# Only the CUDA preset enables the device language. Keep it at top level so
-# the CLI and test executable can link the CUDA runtime through CMake.
-if(PDE_ENABLE_CUDA)
-    if(CMAKE_VERSION VERSION_LESS 3.24)
-        message(FATAL_ERROR "The CUDA build requires CMake 3.24 or newer.")
-    endif()
-    enable_language(CUDA)
-    add_subdirectory(cuda)
-    target_link_libraries(PDESolver PRIVATE CudaWalks)
-    target_compile_definitions(PDESolver PRIVATE PDE_WITH_CUDA=1)
-endif()
-
-# F5 works from the build tree, and a copied binary can find its nearby mesh.
-set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT PDESolver)
-set_property(TARGET PDESolver PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:PDESolver>")
+# Keep the default mesh beside the solver so it can run from any directory.
+set(SPOT_MESH scenes/mesh/spot_smooth.obj)
 add_custom_command(TARGET PDESolver POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:PDESolver>/meshes"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/meshes/spot_smooth.obj"
-        "$<TARGET_FILE_DIR:PDESolver>/meshes/spot_smooth.obj"
+        "${CMAKE_CURRENT_SOURCE_DIR}/${SPOT_MESH}" "$<TARGET_FILE_DIR:PDESolver>/${SPOT_MESH}"
     VERBATIM)
+set_property(TARGET PDESolver PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:PDESolver>")
+
+if(BUILD_RENDERER)
+    find_package(Threads REQUIRED)
+    set(MINIFB_BUILD_EXAMPLES OFF CACHE BOOL "Build MiniFB demos")
+    add_subdirectory(minifb EXCLUDE_FROM_ALL)
+
+    # Scene loading and ray queries can also be tested without opening a window.
+    add_library(Scene
+        source/Camera.cpp source/Disk.cpp source/Light.cpp source/Material.cpp
+        source/Octree.cpp source/Scene.cpp source/SceneLoader.cpp source/Sphere.cpp
+        source/Texture.cpp source/tinyxml2.cpp)
+    target_link_libraries(Scene PUBLIC Geometry)
+    add_executable(MaverickRenderer source/main.cpp source/Renderer.cpp source/Renderer.h)
+    target_link_libraries(MaverickRenderer PRIVATE Scene minifb Threads::Threads)
+    target_compile_definitions(MaverickRenderer PRIVATE MAVERICK_SCENE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes")
+endif()
+set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT PDESolver)
 
 include(CTest)
 if(BUILD_TESTING)
     add_executable(SolverTests tests/TestSolver.cpp)
     target_link_libraries(SolverTests PRIVATE Walks)
-    # Test the same stackless traversal on machines without a CUDA toolkit.
-    target_include_directories(SolverTests PRIVATE cuda)
-    if(PDE_ENABLE_CUDA)
-        add_executable(CudaTests tests/TestCuda.cpp)
-        target_link_libraries(CudaTests PRIVATE CudaWalks)
-        add_test(NAME cuda_math COMMAND CudaTests "${CMAKE_CURRENT_SOURCE_DIR}/meshes/cube.obj")
-        set_tests_properties(cuda_math PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
-    add_test(NAME solver_math COMMAND SolverTests "${CMAKE_CURRENT_SOURCE_DIR}/meshes/cube.obj")
-    add_test(NAME spot_smoke COMMAND PDESolver --backend cpu --size 36 --walks 12 --out smoke)
+    add_test(NAME solver_math COMMAND SolverTests "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh/cube.obj")
+    add_test(NAME spot_smoke COMMAND PDESolver --size 36 --walks 12 --out smoke)
+    add_test(NAME poisson_spheres COMMAND PDESolver --case poisson --method wos --size 24 --walks 8 --out poisson)
     add_test(NAME invalid_walks COMMAND PDESolver --walks 0)
-    add_test(NAME open_mesh COMMAND PDESolver --backend cpu --mesh "${CMAKE_CURRENT_SOURCE_DIR}/tests/open.obj")
+    add_test(NAME open_mesh COMMAND PDESolver --mesh "${CMAKE_CURRENT_SOURCE_DIR}/tests/open.obj")
     set_tests_properties(invalid_walks open_mesh PROPERTIES WILL_FAIL TRUE)
+
+    if(BUILD_RENDERER)
+        add_executable(SceneTests tests/TestScene.cpp)
+        target_link_libraries(SceneTests PRIVATE Scene Walks)
+        add_test(NAME renderer_scene COMMAND SceneTests "${CMAKE_CURRENT_SOURCE_DIR}/scenes/scene19_2.xml")
+    endif()
 endif()

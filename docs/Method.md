@@ -65,15 +65,21 @@ The manufactured harmonic and Poisson solutions are quadratic, so after the exac
 
 ## How the mesh bounds a walk
 
-The [boundary hierarchy](../geometry/BVH.cpp) answers two different questions. First, `Contains` counts crossings along a ray to decide which side of the boundary contains a query. An odd count places the point inside. At shared triangle edges the crossing rule counts a single intersection.
+The [boundary hierarchy](../source/BVH.cpp) answers two different questions. First, `Contains` counts crossings along a ray to decide which side of the boundary contains a query. An odd count places the point inside. At shared triangle edges the crossing rule counts a single intersection.
 
 During a walk, `ClosestPoint` computes the shortest distance to the surface in any direction. This distance determines the largest safe sphere around the current point. A single ray can miss a closer face and produce a sphere that crosses the boundary. The nearest-point search skips a bounding box only when its distance bound rules out a closer triangle.
 
-For the [CUDA implementation](../cuda/WalkGeometry.h), the solver flattens the same hierarchy into arrays and stores an index for skipping each subtree. The [CPU test suite](../tests/TestSolver.cpp) checks this traversal against the host geometry queries.
+The renderer calls `BVH::RayIntersect` on the full scene and keeps the nearest visible primitive. For a PDE solve, `PDESolver` builds a tree over one closed [SceneObject](../source/SceneObject.cpp) using the same `BVH::BuildNode` routine. Both paths use the world-space vertices already stored by [Triangle](../source/Triangle.cpp). The solver converts those float coordinates to double precision for projections, crossings and walk accumulation.
+
+The [cube tests](../tests/TestSolver.cpp) compare a ray hit with a closest-point projection after translation and scaling. The [scene test](../tests/TestScene.cpp) also exercises rotation by passing the Spot object from the Cornell box directly to the solver.
+
+### From the equations to the code
+
+[PDESampler::SampleExit](../source/PDESampler.h) draws an exit direction from the Poisson kernel. In [PDESolver.cpp](../source/PDESolver.cpp), `TraceWalk` records the accumulated source at each exit, `Solve` subtracts that prefix from the final payoff, and `Reconstruct` blends the nearby probe estimates. The ordinary sphere walk uses the same `TraceWalk` with no probe grid.
 
 ## A first research experiment
 
-Use the CPU API with the harmonic cubic $h(x,y,z)=x^3-3xy^2$. Because $\Delta h=6x-6x=0$, the exact reference is available on any domain. Run several independent seeds at fixed probe placement and increasing path counts. Estimate both bias and variance across runs. For a query away from the probe center this exercises the first missing harmonic order. Extend the moments to order three or use a separate batch to estimate a residual. Assess whether the reduction in squared bias justifies extra memory and GPU transfer time. Compare to ordinary WoS at equal elapsed time.
+Use the CPU API with the harmonic cubic $h(x,y,z)=x^3-3xy^2$. Because $\Delta h=6x-6x=0$, the exact reference is available on any domain. Run several independent seeds at fixed probe placement and increasing path counts. Estimate both bias and variance across runs. For a query away from the probe center this exercises the first missing harmonic order. Extend the moments to order three or use a separate batch to estimate a residual. Assess whether the reduction in squared bias justifies additional storage and evaluation time. Compare to ordinary WoS at equal elapsed time.
 
 Next try a proposal $q=(1-\alpha)P_a+\alpha q_{\rm guide}$ with $0\le\alpha<1$. A truly guided continuation needs the factor $P_a/q$ in the path throughput and a matching update to the reuse weights. Start with held-out training paths and validate the constant and linear moments before measuring variance. Existing work on [guiding for Walk on Stars](https://arxiv.org/abs/2410.18944) is a useful point of comparison.
 
@@ -86,4 +92,4 @@ Next try a proposal $q=(1-\alpha)P_a+\alpha q_{\rm guide}$ with $0\le\alpha<1$. 
 
 ## Geometry and mesh credits
 
-The hierarchy for boundary queries grew out of the BVH in [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer), which credits the [FortuneRenderer course implementation](https://github.com/woyaofacai/FortuneRenderer). The cube and Spot meshes also came from MaverickRenderer. PDE-Solver includes the geometry code and both meshes in this repository.
+The path tracer, example scenes and shared BVH come from [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer), which credits the [FortuneRenderer course implementation](https://github.com/woyaofacai/FortuneRenderer). Both programs use the meshes in [scenes/mesh](../scenes/mesh).

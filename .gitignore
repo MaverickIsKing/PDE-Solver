@@ -6,7 +6,7 @@ CMakeUserPresets.json
 # Keep the Wavefront domains and test fixtures alongside the solver.
 *.o
 *.obj
-!/meshes/**/*.obj
+!/scenes/mesh/**/*.obj
 !/tests/**/*.obj
 
 # Local PDE runs write one CSV and one BMP per chosen output prefix.

@@ -1,144 +1,136 @@
 # PDE-Solver
 
-PDE-Solver estimates solutions to Laplace and constant-source Poisson equations inside closed 3D triangle meshes with prescribed boundary values. The C++17 library accepts individual query points. The command-line tool samples a slice, writes a BMP image and a CSV file, and reports the root mean square error (RMSE) against an analytic solution.
+This project extends [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer) with a CPU solver for Laplace and Poisson equations. The renderer and solver share `SceneObject`, `Primitive`, `Triangle`, the OBJ loader and the BVH. You can use a closed mesh from an existing scene directly, including its translation, rotation and scale.
 
-| Method | CLI flag | How the solver spends `--walks` |
+| Program | Entry point | What it does |
 | --- | --- | --- |
-| Walk on Probes (default) | `--method wop` | Launches paths per probe and reuses intermediate exits across nearby queries. |
-| Walk on Spheres | `--method wos` | Launches independent paths at each interior query. |
+| `MaverickRenderer` | [main.cpp](source/main.cpp) | Path traces the [Cornell box](scenes/scene19_2.xml) in a live MiniFB window. |
+| `PDESolver` | [PDEMain.cpp](source/PDEMain.cpp) | Estimates a scalar field inside a triangle mesh and writes a BMP slice and a CSV of samples. |
 
-Both methods have a CPU implementation and an optional CUDA implementation. The [Spot benchmarks](docs/spot-errors.csv) were measured on an Apple Silicon CPU. The Visual Studio 2026 presets and CUDA device runs still need verification on Windows with an NVIDIA GPU.
+## Build and run
 
-![Spot harmonic reference and absolute errors at the same path budget](docs/spot-comparison.png)
-
-The two error maps use the same 20,608 paths and color scale. Reusing intermediate exits reduced RMSE from 0.01048 to 0.00506 in this run. [How to interpret the comparison](#reading-the-results)
-
-## Quick start on macOS or Linux
-
-Use CMake 3.16 or newer and a C++17 compiler. The default build runs on the CPU. The repository includes the example meshes and C++ dependencies.
+Use CMake 3.16 or newer, a C++17 compiler and a C compiler for MiniFB. The preview needs a desktop display. On Linux the default MiniFB backend uses X11 and OpenGL development packages. See the [MiniFB platform notes](minifb/README.md).
 
 ```sh
-git clone https://github.com/MaverickIsKing/PDE-Solver.git
+git clone git@github.com:MaverickIsKing/PDE-Solver.git
 cd PDE-Solver
-cmake -S . -B build/cpu -DCMAKE_BUILD_TYPE=Release
-cmake --build build/cpu --parallel
-(cd build/cpu && ctest --output-on-failure)
-./build/cpu/PDESolver --backend cpu --method wop --case harmonic --seed 1 --out results/spot
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+(cd build && ctest --output-on-failure)
 ```
 
-Open `results/spot.bmp` for the estimated field. The columns `exact`, `starts_only` and `estimate` in `results/spot.csv` give the data behind the comparison above. Run `./build/cpu/PDESolver --help` for the full list of options.
+Run either program from the repository root on macOS or Linux.
 
-## Windows with Visual Studio 2026
+```sh
+./build/MaverickRenderer
+./build/PDESolver --method wop --case harmonic --walks 32 --seed 1 --out results/spot
+```
 
-Install the **Desktop development with C++** workload, the x64 MSVC tools, a Windows SDK and [CMake 4.2 or newer](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html). For CUDA, use an NVIDIA driver, a supported GPU and a [CUDA Toolkit with Visual Studio 2026 integration](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html). Check your installed toolkit's compiler table. A working `nvidia-smi` alone does not install `nvcc` or MSBuild integration.
+For a solver-only build on a machine without window libraries, use a separate build directory.
 
-Clone the repository into a short path such as `C:\dev\PDE-Solver`. In a VS 2026 Developer PowerShell at the project root, choose the CPU or CUDA build.
+```sh
+cmake -S . -B build/headless -DBUILD_RENDERER=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build/headless --parallel
+(cd build/headless && ctest --output-on-failure)
+./build/headless/PDESolver --mesh scenes/mesh/cube.obj --method wos --case poisson --size 64 --out results/cube
+```
+
+### Windows with Visual Studio 2026
+
+Install the Desktop development with C++ workload, x64 tools, a Windows SDK and CMake 4.2 or newer. From a Developer PowerShell in the repository root, run the included script.
 
 ```powershell
-.\windows.cmd cpu
-.\windows.cmd cuda  # Requires the CUDA toolkit and an NVIDIA GPU
+.\windows.cmd
 ```
 
-Each command builds an x64 Release version of the solver, runs CTest, and solves two examples. Open `results\cuda-probes.bmp` and `results\cuda-spheres.bmp` or the corresponding `cpu-` files. The first example solves Laplace's equation with path reuse. The second solves Poisson's equation with ordinary sphere walks. Each command replaces its own four sample outputs.
-
-### Build manually or debug in Visual Studio
+The script builds both programs, runs CTest and writes `results\cpu-probes` and `results\cpu-spheres` as BMP and CSV pairs. Start the preview separately, or run another solver experiment.
 
 ```powershell
-cmake --version
-nvcc --version
-cmake --preset vs2026-cuda
-cmake --build --preset vs2026-cuda-release --parallel
-ctest --preset vs2026-cuda-release
-cmake --open build\vs2026-cuda
+.\build\vs2026\Release\MaverickRenderer.exe
+.\build\vs2026\Release\PDESolver.exe --method wop --case poisson --out results\spot-poisson
 ```
 
-For CPU-only builds, skip the `nvcc` check and replace `vs2026-cuda` with `vs2026` throughout. In Visual Studio select **Release** and **x64**, set **PDESolver** as the startup project, then start debugging. The build copies Spot next to the executable under `meshes`. By default F5 writes `field.csv` and `field.bmp` in the executable directory.
+To open the generated solution, run `cmake --open build\vs2026` and select **MaverickRenderer** or **PDESolver** as the startup project.
 
-The CUDA preset uses `CMAKE_CUDA_ARCHITECTURES=native`. Configure on the target GPU machine, or override this cache entry with a supported architecture for the target GPU. If CMake cannot find a CUDA toolset, verify that the CUDA installation includes the Visual Studio integration for the installed version. The CPU build has no CUDA dependency.
+## Render a scene
 
-## Run an experiment
+The default scene uses 1920 × 1080 pixels and 100 samples per pixel. The MiniFB window fills in as worker threads finish pixels. To change resolution, depth limits or samples, edit the `Renderer` constructor in [main.cpp](source/main.cpp) and rebuild.
 
-```powershell
-$exe = ".\build\vs2026-cuda\Release\PDESolver.exe"
-& $exe --help
-& $exe --method wop --backend cuda --size 128 --walks 32 --seed 1 --out results\reuse
-& $exe --method wop --backend cpu  --size 128 --walks 32 --seed 1 --out results\cpu
-& $exe --method wos --backend cuda --case poisson --size 128 --walks 32 --out results\poisson
-& $exe --mesh .\meshes\cube.obj --case constant --slice 0 --out results\cube
+Pass a different XML file to change scenes without recompiling.
+
+```sh
+./build/MaverickRenderer scenes/scene01.xml
 ```
+
+[SceneLoader.cpp](source/SceneLoader.cpp) resolves meshes under `mesh/` and textures under `texture/` relative to the XML file. [Renderer.cpp](source/Renderer.cpp) uses the camera, materials, lights and nearest ray intersections to estimate radiance.
+
+## Solve a field
+
+The solver uses Dirichlet boundary values and a constant source. The three built-in cases have exact solutions for error checks. The CLI uses the original mesh coordinates, so the default [Spot mesh](scenes/mesh/spot_smooth.obj) is untransformed. Each query lies on one YZ slice, but the random walks move throughout the 3D interior.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--backend` | `auto` | Uses CUDA when built and available. `cpu` and `cuda` select explicitly. An explicit CUDA request fails if unavailable. |
-| `--method` | `wop` | `wop` uses probe caches. `wos` starts at each query. |
-| `--case` | `harmonic` | Also `poisson` or `constant`. All three have exact solutions for error checks. |
-| `--mesh` | Spot | Watertight, non-self-intersecting OBJ in object coordinates. |
-| `--size` / `--slice` | 128 / box midpoint | Square YZ image, at the specified X coordinate. Supported sizes are 2 through 2048. |
-| `--walks` / `--seed` | 32 / 1 | Positive walk count and an unsigned 64-bit seed. |
-| `--epsilon` | 0.0005 | Distance in mesh units for the final nearest-boundary projection. Adjust for mesh scale. |
-| `--out` | `field` | Output prefix. Its parent directories are created as needed. |
+| `--mesh FILE` | Spot | Closed OBJ with shared position indices. Normals, materials and UVs are optional. |
+| `--method wop` or `wos` | `wop` | Walk on Probes shares samples across queries. Walk on Spheres starts at each query. |
+| `--case` | `harmonic` | `harmonic` solves Laplace, `poisson` uses source 3 and `constant` checks a uniform field of 1. |
+| `--size` | 128 | Square image width from 2 to 2048. |
+| `--slice` | Bounding box midpoint | X coordinate in mesh units. |
+| `--walks` | 32 | Paths per probe for WoP or per interior query for WoS. |
+| `--seed` | 1 | Unsigned 64-bit seed for the solver's own sampler. |
+| `--epsilon` | 0.0005 | Distance to the surface at which a walk projects to the nearest boundary point. |
+| `--out` | `field` | Output prefix. The solver creates parent directories as needed. |
 
-## Reading the results
+The BMP maps the estimated field to blue, teal and yellow. Each image scales independently. Exterior pixels are black. For numerical comparisons, use the CSV columns `exact`, `estimate` and `error` (estimate minus exact). For WoP, `starts_only` reconstructs the same queries using only the launch sample from each path.
 
-The image shows a single YZ slice. The walks move through the full 3D domain. The BMP displays exterior pixels in black and maps the field range from blue through teal to yellow. Each BMP scales independently. Use the CSV for quantitative comparisons. It records pixel and object coordinates, the analytic reference, estimate and signed error (estimate minus reference) for each interior pixel.
+![Exact field on Spot and absolute error from the same paths with and without intermediate exits](docs/spot-comparison.png)
 
-For WoP, the additional `starts_only` column uses the **same paths** and the same local reconstruction, keeping only the launch sample for each trajectory. Compare its RMSE with the estimate that also uses intermediate exits. These exits are correlated. Counts of reused exits cannot be added to independent path counts when estimating uncertainty.
+The harmonic example above uses 5,928 interior queries, 644 probes and 20,608 paths. At seed 1, reusing 28,147 intermediate exits reduced root mean square error (RMSE) from 0.010438 to 0.005165. The two error panels use the same scale. Reused exits are correlated with the paths that produced them.
 
-The CPU quick start uses Spot at $x=0$, a 128 × 128 grid, 32 walks per probe and seed 1. In the recorded run, 5,928 queries used 644 probes and 20,608 launched paths. The solver reused 28,189 intermediate exits.
+These are the mean errors across [16 paired seeds per problem](docs/spot-errors.csv) on Apple Silicon, using the renderer's float vertices and double-precision walks.
 
-Across [16 paired seeds](docs/spot-errors.csv) on the same slice, both estimators used the same launched walks within each seed.
-
-| Problem | Mean RMSE using starts only | Mean RMSE with reuse |
+| Problem | Starts only | With reuse |
 | --- | ---: | ---: |
-| Harmonic | 0.00966 | 0.00549 |
-| Poisson | 0.01075 | 0.00627 |
+| Harmonic | 0.00965 | 0.00546 |
+| Poisson | 0.01080 | 0.00620 |
 
-These results compare two WoP estimates. To compare WoS with WoP, match elapsed time or total path counts because `--walks` sets a different budget for each method.
+Both estimates use WoP. To compare WoP and WoS, match total path count or elapsed time. The two methods interpret `--walks` differently.
 
-## Mathematical scope
+## Use the solver from renderer code
 
-The code solves
-
-$$
--\Delta u=f\quad\text{in }\Omega\subset\mathbb R^3,\qquad
-u|_{\partial\Omega}=g
-$$
-
-for a constant source $f$ and prescribed boundary values $g$. Write $h(x,y,z)=0.45+0.32z+0.25(y^2-x^2)$. The built-in solutions are $h$, $h-\lVert x\rVert^2/2$ and $1$, with sources $0,3,0$ respectively. Only boundary projections use the prescribed value inside a walk. The command-line tool also evaluates the known solution in the interior to report errors.
-
-[The mathematical guide](docs/Method.md) gives the exit density, derives the estimator and suggests experiments. This implementation uses an adaptive cover of the supplied points and a degree-two spherical harmonic expansion. It implements a subset of [Huang, Zhu, Fang and Liu's probe method](https://t7imal.github.io/projects/2026wop/). Mixed Neumann conditions, screened Poisson and variable sources are outside the current scope. Boundary projection, self-normalization, same-sample centering and harmonic truncation can introduce bias.
-
-## Use as a C++ library
-
-Link the `Walks` target for arbitrary boundary callbacks and query points. The BVH owns the mesh and may be reused across solves. This example uses points inside the bundled cube.
+Link the `Walks` CMake target. Pass a closed `SceneObject` to `PDESolver` and keep that object alive while the solver uses its triangles. The [scene integration test](tests/TestScene.cpp) takes Spot directly from the XML scene. This smaller example creates a cube with the same mesh loader.
 
 ```cpp
-#include "BVH.h"
-#include "Solver.h"
+#include "PDESolver.h"
 
-const BVH domain = BVH::fromObj("meshes/cube.obj");
-const pde::Problem problem{[](const pde::Point& p) { return p.z; }, 0.0};
-pde::Options opts;
-opts.method = pde::Method::Spheres;
-opts.walks = 4096;
-const auto field = pde::solve(domain, problem, {{0,0,0}, {0,0,0.5}}, opts);
-// The two exact values are 0 and 0.5.
+int main()
+{
+    SceneObject cube(Vector3f(0), Vector3f(0), 1.0f);
+    cube.CreatePrimitivesFromMesh("scenes/mesh/cube.obj", true);
+    PDESolver solver(cube);
+
+    // The boundary value z extends harmonically to the entire cube.
+    PDESolver::Problem problem{[](const Vector3d& p) { return p.z; }};
+    PDESolver::Options options;
+    options.method = PDESolver::WALK_ON_SPHERES;
+    options.walks = 4096;
+    auto result = solver.Solve(problem, {{0, 0, 0}, {0, 0, 0.5}}, options);
+    for (double value : result.values)
+        std::cout << value << '\n'; // Estimates of 0 and 0.5.
+}
 ```
 
-The `CudaWalks` target exposes `pde::solveCuda` for the three built-in fields. Arbitrary host callbacks cannot execute on a GPU. To add a device-compatible case, extend [Benchmarks.h](pde/Benchmarks.h), parsing in [main.cpp](pde/main.cpp), and both test suites.
+The `true` argument checks that two faces share each edge. Rendering still accepts open surfaces. For an existing scene object, choose a closed triangle mesh yourself. The loader does not detect self-intersections. A mixed scene containing lights, disks and spheres is unsuitable as a single PDE boundary.
 
-## Code map
+## Where the extension lives
 
-| Location | Role |
+| Source | Role |
 | --- | --- |
-| [Mesh.cpp](geometry/Mesh.cpp) | The PDE loader checks edge incidences and validates triangles. Normals, materials and UVs are optional. Weld duplicate position indices first. Self-intersections require a separate check. |
-| [BVH.cpp](geometry/BVH.cpp), [FlatBoundary.h](geometry/FlatBoundary.h) | Nearest point, interior parity and a flattened tree with subtree skip indices for device walks. |
-| [Solver.cpp](pde/Solver.cpp), [Probes.h](pde/Probes.h), [Sampling.h](pde/Sampling.h) | CPU walks, shared placement, harmonic moments, reconstruction and inverse-CDF sampling. |
-| [CudaWalks.cpp](cuda/CudaWalks.cpp), [WalkKernel.cu](cuda/WalkKernel.cu), [ProbeKernel.h](cuda/ProbeKernel.h) | Optional CUDA library. The GPU generates walks with one Philox subsequence per path. The host accumulates the samples and reconstructs the field. Long probe paths replay with more storage. |
-| [TestSolver.cpp](tests/TestSolver.cpp), [TestCuda.cpp](tests/TestCuda.cpp) | Cube geometry, analytic fields, seeds, boundary projection, stackless traversal, probe replay and CPU/GPU comparisons. |
+| [SceneObject.cpp](source/SceneObject.cpp), [Triangle.cpp](source/Triangle.cpp) | Load and transform the same triangles for both programs. The added methods check boundary faces, project points and count crossings. |
+| [BVH.cpp](source/BVH.cpp) | The renderer uses `RayIntersect`. The solver uses `Contains` and `ClosestPoint` on a tree built from one object's primitives. |
+| [PDESolver.cpp](source/PDESolver.cpp) | Classify queries, place probes, trace walks, accumulate moments and reconstruct the field. |
+| [PDESampler.h](source/PDESampler.h) | Sample centered and off-center sphere exits reproducibly. |
+| [TestSolver.cpp](tests/TestSolver.cpp), [TestScene.cpp](tests/TestScene.cpp) | Check geometry, analytic solutions, random sampling and reuse of a transformed scene object. |
 
-CPU and GPU use different random generators. Compare numerical errors across backends. A step limit of 10,000 causes a diagnostic if reached. The CUDA test skips when there is no device. Initialization errors fail the test. The explicit CUDA examples in `windows.cmd` also require a working GPU.
+The [method guide](docs/Method.md) gives the equations, estimator and sources of bias. The solver uses a degree-two expansion inspired by [Huang, Zhu, Fang and Liu](https://t7imal.github.io/projects/2026wop/). It supports constant-source Poisson and Laplace problems with prescribed boundary values.
 
-## Credits and dependencies
-
-The repository includes [GLM](third_party/glm/copying.txt) and [tinyobjloader](third_party/tinyobjloader/tiny_obj_loader.h) with their license notices. See [geometry and mesh credits](docs/Method.md#geometry-and-mesh-credits) for the origins of the BVH and example meshes.
+The original renderer credits the [FortuneRenderer course implementation](https://github.com/woyaofacai/FortuneRenderer). Bundled dependencies include [GLM](glm/copying.txt), [MiniFB](minifb/LICENSE), [tinyobjloader](source/tiny_obj_loader.h), [tinyxml2](source/tinyxml2.h) and [stb_image](source/stb_image.h).
