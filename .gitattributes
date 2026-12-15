@@ -1,0 +1,12 @@
+# Check out the Windows entry point with DOS line endings on all platforms.
+*.cmd text eol=crlf
+*.cu text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.obj text eol=lf
+*.csv text eol=lf
+*.bmp binary
+*.png binary
+
+# Keep the language breakdown focused on the solver and its tests.
+third_party/** linguist-vendored

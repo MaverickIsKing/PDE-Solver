@@ -1,0 +1,68 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "vs2026",
+      "displayName": "Visual Studio 2026 · x64",
+      "description": "Build the CPU PDE solver and tests with MSVC.",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/vs2026",
+      "cacheVariables": {
+        "PDE_ENABLE_CUDA": "OFF",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "vs2026-cuda",
+      "displayName": "Visual Studio 2026 · x64 + CUDA",
+      "description": "Compile the CUDA WoS and WoP module and CPU/GPU comparison tests.",
+      "inherits": "vs2026",
+      "binaryDir": "${sourceDir}/build/vs2026-cuda",
+      "cacheVariables": {
+        "PDE_ENABLE_CUDA": "ON",
+        "CMAKE_CUDA_ARCHITECTURES": "native"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "vs2026-release",
+      "configurePreset": "vs2026",
+      "configuration": "Release"
+    },
+    {
+      "name": "vs2026-debug",
+      "configurePreset": "vs2026",
+      "configuration": "Debug"
+    },
+    {
+      "name": "vs2026-cuda-release",
+      "configurePreset": "vs2026-cuda",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "vs2026-release",
+      "configurePreset": "vs2026",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "vs2026-cuda-release",
+      "configurePreset": "vs2026-cuda",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

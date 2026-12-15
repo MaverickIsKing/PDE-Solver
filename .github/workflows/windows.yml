@@ -1,0 +1,15 @@
+name: PDE-Solver on Windows (CPU)
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure with the installed Visual Studio generator
+        run: cmake -S . -B build/ci -A x64 -DPDE_ENABLE_CUDA=OFF
+      - name: Build solver and numerical tests
+        run: cmake --build build/ci --config Release --parallel
+      - name: Check CPU math, flat BVH, CLI and Spot
+        run: ctest --test-dir build/ci -C Release --output-on-failure

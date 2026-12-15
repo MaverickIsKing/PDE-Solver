@@ -1,0 +1,18 @@
+/build/
+/out/
+/results/
+.vs/
+CMakeUserPresets.json
+# Keep the Wavefront domains and test fixtures alongside the solver.
+*.o
+*.obj
+!/meshes/**/*.obj
+!/tests/**/*.obj
+
+# Local PDE runs write one CSV and one BMP per chosen output prefix.
+/*.csv
+/*.bmp
+.DS_Store
+Thumbs.db
+*.user
+*.suo
