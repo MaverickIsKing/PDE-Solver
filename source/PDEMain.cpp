@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -39,7 +40,7 @@ namespace fs = std::filesystem;
 
 struct Config
 {
-	fs::path mesh, out = "field";
+	fs::path meshDirectory, mesh, out = "field";
 	int size = 128;
 	std::optional<double> slice;
 	BoundaryKind kind = HARMONIC;
@@ -49,6 +50,11 @@ struct Config
 void PrintHelp()
 {
 	std::cout << R"(PDESolver - Dirichlet problems on closed 3D triangle meshes
+
+Launch PDESolver without arguments for guided setup. Press Enter at each
+prompt to accept the value in brackets, or type Q to quit.
+
+For scripted runs:
   --mesh FILE                 OBJ boundary (default: bundled Spot)
   --method wos|wop            Walk on Spheres or Walk on Probes (default: wop)
   --case harmonic|poisson|constant
@@ -66,74 +72,249 @@ template <typename T> T ParseInteger(const std::string& s)
 	T n{};
 	auto end = s.data() + s.size();
 	auto parsed = std::from_chars(s.data(), end, n);
+	if (parsed.ec == std::errc::result_out_of_range)
+		throw std::invalid_argument("That number is outside the supported range.");
 	if (parsed.ec != std::errc{} || parsed.ptr != end)
-		throw std::invalid_argument("Expected an integer, got " + s);
+		throw std::invalid_argument("Enter a whole number.");
 	return n;
 }
 
 double ParseReal(const std::string& s)
 {
 	size_t pos = 0;
-	const double n = std::stod(s, &pos);
+	double n;
+	try
+	{
+		n = std::stod(s, &pos);
+	}
+	catch (const std::logic_error&)
+	{
+		throw std::invalid_argument("Enter a finite number.");
+	}
 	if (pos != s.size() || !std::isfinite(n))
-		throw std::invalid_argument("Expected a finite number, got " + s);
+		throw std::invalid_argument("Enter a finite number.");
 	return n;
 }
 
-Config ParseOptions(int argc, char** argv)
+// Both input modes validate each setting before changing the current value.
+void SetOption(Config& c, const std::string& key, const std::string& value)
 {
-	Config c;
-	// Keep the default independent of the Visual Studio debugger's working directory.
-	const fs::path spot = "scenes/mesh/spot_smooth.obj";
-	c.mesh = fs::absolute(argv[0]).parent_path() / spot;
-	if (!fs::is_regular_file(c.mesh))
-		c.mesh = spot;
-	for (int i = 1; i < argc; ++i)
+	if (key == "--mesh")
 	{
-		const std::string key = argv[i];
-		if (++i >= argc)
-			throw std::invalid_argument("Missing value for " + key);
-		const std::string value = argv[i];
-		if (key == "--mesh")
-			c.mesh = value;
-		else if (key == "--out")
-			c.out = value;
-		else if (key == "--size")
-			c.size = ParseInteger<int>(value);
-		else if (key == "--walks")
-			c.options.walks = ParseInteger<int>(value);
-		else if (key == "--seed")
-			c.options.seed = ParseInteger<std::uint64_t>(value);
-		else if (key == "--slice")
-			c.slice = ParseReal(value);
-		else if (key == "--epsilon")
-			c.options.epsilon = ParseReal(value);
-		else if (key == "--method")
-		{
-			if (value == "wos")
-				c.options.method = PDESolver::WALK_ON_SPHERES;
-			else if (value == "wop")
-				c.options.method = PDESolver::WALK_ON_PROBES;
-			else
-				throw std::invalid_argument("Choose wos or wop");
-		}
-		else if (key == "--case")
-		{
-			if (value == "harmonic")
-				c.kind = HARMONIC;
-			else if (value == "poisson")
-				c.kind = POISSON;
-			else if (value == "constant")
-				c.kind = CONSTANT;
-			else
-				throw std::invalid_argument("Choose harmonic, poisson or constant");
-		}
-		else
-			throw std::invalid_argument("Unknown option " + key);
+		fs::path file = value;
+		if (value == "1" || value == "spot" || value == "Spot")
+			file = c.meshDirectory / "spot_smooth.obj";
+		else if (value == "2" || value == "cube" || value == "Cube")
+			file = c.meshDirectory / "cube.obj";
+		if (!fs::is_regular_file(file))
+			throw std::invalid_argument("Cannot find mesh file " + file.string());
+		c.mesh = file;
 	}
-	if (c.size < 2 || c.size > 2048 || c.options.walks < 1 || c.options.epsilon <= 0 || c.out.empty())
-		throw std::invalid_argument("Check --size, --walks, --epsilon and --out. See --help.");
-	return c;
+	else if (key == "--out")
+	{
+		const fs::path prefix = value;
+		if (!prefix.has_filename() || prefix.filename() == "." || prefix.filename() == "..")
+			throw std::invalid_argument("Include a filename after the folder.");
+		c.out = prefix;
+	}
+	else if (key == "--size")
+	{
+		const int size = ParseInteger<int>(value);
+		if (size < 2 || size > 2048)
+			throw std::invalid_argument("Enter an image size from 2 to 2048.");
+		c.size = size;
+	}
+	else if (key == "--walks")
+	{
+		const int walks = ParseInteger<int>(value);
+		if (walks < 1)
+			throw std::invalid_argument("Enter at least one walk.");
+		c.options.walks = walks;
+	}
+	else if (key == "--seed")
+	{
+		if (!value.empty() && value.front() == '-')
+			throw std::invalid_argument("Enter a nonnegative integer for the seed.");
+		c.options.seed = ParseInteger<std::uint64_t>(value);
+	}
+	else if (key == "--slice")
+	{
+		if (value == "m" || value == "M" || value == "midpoint")
+			c.slice.reset();
+		else
+			c.slice = ParseReal(value);
+	}
+	else if (key == "--epsilon")
+	{
+		const double epsilon = ParseReal(value);
+		if (epsilon <= 0)
+			throw std::invalid_argument("Enter a tolerance greater than zero.");
+		c.options.epsilon = epsilon;
+	}
+	else if (key == "--method")
+	{
+		if (value == "1" || value == "wop" || value == "WoP")
+			c.options.method = PDESolver::WALK_ON_PROBES;
+		else if (value == "2" || value == "wos" || value == "WoS")
+			c.options.method = PDESolver::WALK_ON_SPHERES;
+		else
+			throw std::invalid_argument("Choose 1 (wop) or 2 (wos).");
+	}
+	else if (key == "--case")
+	{
+		if (value == "1" || value == "harmonic" || value == "Harmonic")
+			c.kind = HARMONIC;
+		else if (value == "2" || value == "poisson" || value == "Poisson")
+			c.kind = POISSON;
+		else if (value == "3" || value == "constant" || value == "Constant")
+			c.kind = CONSTANT;
+		else
+			throw std::invalid_argument("Choose 1 (harmonic), 2 (poisson) or 3 (constant).");
+	}
+	else
+		throw std::invalid_argument("Unknown option " + key);
+}
+
+// Read whole lines so paths can contain spaces and an empty line can select
+// the displayed value. A closed input stream must never start a solve.
+bool ReadAnswer(std::string& answer)
+{
+	if (!std::getline(std::cin, answer))
+		return false;
+	const auto first = answer.find_first_not_of(" \t\r");
+	if (first == std::string::npos)
+		answer.clear();
+	else
+		answer = answer.substr(first, answer.find_last_not_of(" \t\r") - first + 1);
+	return answer != "q" && answer != "Q";
+}
+
+template <typename T>
+bool Ask(Config& c, const char* key, const char* label, const T& current, const std::string& guide)
+{
+	std::cout << '\n' << guide << '\n';
+	for (;;)
+	{
+		std::cout << label << " [" << current << "] > " << std::flush;
+		std::string answer;
+		if (!ReadAnswer(answer))
+			return false;
+		if (answer.empty())
+			return true;
+		// Windows "Copy as path" includes the surrounding quotes.
+		if (answer.size() >= 2 && answer.front() == '"' && answer.back() == '"')
+			answer = answer.substr(1, answer.size() - 2);
+		try
+		{
+			SetOption(c, key, answer);
+			return true;
+		}
+		catch (const std::exception& error)
+		{
+			std::cout << error.what() << '\n';
+		}
+	}
+}
+
+// Q or end of input cancels the session, even during an overwrite check.
+std::optional<bool> AskYesNo(const char* question)
+{
+	for (;;)
+	{
+		std::cout << question << " [y/N] > " << std::flush;
+		std::string answer;
+		if (!ReadAnswer(answer))
+			return std::nullopt;
+		if (answer.empty() || answer == "n" || answer == "N" || answer == "no")
+			return false;
+		if (answer == "y" || answer == "Y" || answer == "yes")
+			return true;
+		std::cout << "Enter Y or N.\n";
+	}
+}
+
+bool AskMesh(Config& c)
+{
+	const auto oldMesh = c.mesh;
+	std::string current = c.mesh.string();
+	if (c.mesh == c.meshDirectory / "spot_smooth.obj")
+		current = "1 Spot";
+	else if (c.mesh == c.meshDirectory / "cube.obj")
+		current = "2 Cube";
+	if (!Ask(c, "--mesh", "Mesh", current,
+	         "Choose a closed surface or paste the path to your own OBJ file.\n"
+	         "1  Spot (curved mesh)    2  Cube (simple test)"))
+		return false;
+	// A slice from the last mesh might lie outside the new one.
+	if (c.mesh != oldMesh)
+		c.slice.reset();
+	return true;
+}
+
+bool OutputExists(const fs::path& prefix)
+{
+	return fs::exists(prefix.string() + ".csv") || fs::exists(prefix.string() + ".bmp");
+}
+
+bool AskSettings(Config& c, const AABB& box)
+{
+	if (!Ask(c, "--method", "Method", c.options.method == PDESolver::WALK_ON_PROBES ? "1 WoP" : "2 WoS",
+	         "1  Walk on Probes (WoP) shares samples across points.\n"
+	         "2  Walk on Spheres (WoS) starts independent walks at each point."))
+		return false;
+	const char* problems[] = {"1 Harmonic", "2 Poisson", "3 Constant"};
+	if (!Ask(c, "--case", "Problem", problems[c.kind],
+	         "1  Harmonic solves Laplace's equation with no internal source.\n"
+	         "2  Poisson adds a uniform source of 3.\n"
+	         "3  Constant checks that the solution stays at 1 everywhere."))
+		return false;
+	if (!Ask(c, "--size", "Image size", c.size,
+	         "Square image width in pixels (2 to 2048). Larger images take longer."))
+		return false;
+
+	const double middle = (double(box.min.x) + box.max.x) * 0.5;
+	std::ostringstream guide;
+	guide << "Cut a YZ slice through the mesh. Enter X between " << box.min.x << " and " << box.max.x
+	      << "\nor M for the midpoint (" << middle << ").";
+	const auto previousSlice = c.slice;
+	for (;;)
+	{
+		if (!Ask(c, "--slice", "Slice X", c.slice.value_or(middle), guide.str()))
+			return false;
+		if (!c.slice || (*c.slice > box.min.x && *c.slice < box.max.x))
+			break;
+		std::cout << "The slice must be inside the mesh bounds.\n";
+		c.slice = previousSlice;
+	}
+
+	const bool probes = c.options.method == PDESolver::WALK_ON_PROBES;
+	if (!Ask(c, "--walks", probes ? "Walks per probe" : "Walks per point", c.options.walks,
+	         "Choose at least 1 path. More walks usually reduce noise but take longer."))
+		return false;
+	if (!Ask(c, "--epsilon", "Boundary tolerance (epsilon)", c.options.epsilon,
+	         "Stop this close to the surface in mesh units. Use a positive number.\n"
+	         "Smaller values usually reduce boundary error and require more steps."))
+		return false;
+	if (!Ask(c, "--seed", "Seed", c.options.seed,
+	         "Use a nonnegative integer. Keep the seed to repeat a run or change it for new paths."))
+		return false;
+	while (Ask(c, "--out", "Output prefix", c.out.string(),
+	           "Enter a name without an extension. For example, results/spot creates\n"
+	           "results/spot.bmp (field image) and results/spot.csv (samples and errors)."))
+	{
+		if (!OutputExists(c.out))
+			return true;
+		const auto overwrite = AskYesNo("Output already exists. Replace it? Enter N to pick another name.");
+		if (!overwrite.has_value())
+			return false;
+		if (*overwrite)
+			return true;
+		// After declining, Enter should always offer a safe way forward.
+		const auto prefix = c.out.string();
+		for (size_t i = 1; OutputExists(c.out); ++i)
+			c.out = prefix + "_" + std::to_string(i);
+	}
+	return false;
 }
 
 // Store only interior pixels. Each walk can leave the slice and explore the full volume.
@@ -160,7 +341,7 @@ Slice MakeSlice(const Config& c, const BVH& mesh, const AABB& box)
 			slice.pixels.push_back(row * c.size + col);
 		}
 	if (slice.points.empty())
-		throw std::runtime_error("No interior pixels. Check --slice and --size.");
+		throw std::runtime_error("No interior pixels. Try another slice X or a larger image size.");
 	return slice;
 }
 
@@ -236,25 +417,21 @@ void SaveResults(const Config& c, const Slice& slice, const PDESolver::Result& r
 		std::cout << "Starts-only RMSE " << std::sqrt(baseline / slice.points.size()) << '\n';
 	std::cout << "RMSE " << std::sqrt(sum / slice.points.size()) << '\n';
 	SaveBitmap(bmp, c.size, slice, result);
-	std::cout << "Wrote " << fs::absolute(csv) << " and " << fs::absolute(bmp) << '\n';
+	std::cout << "Samples  " << fs::absolute(csv).string() << '\n'
+	          << "Image    " << fs::absolute(bmp).string() << '\n';
 }
-} // namespace
 
-int main(int argc, char** argv)
-try
+// Load the boundary first so the interactive slice prompt can show this mesh's X range.
+bool RunSolver(Config& c, bool interactive)
 {
-	if (argc == 2 && std::string(argv[1]) == "--help")
-	{
-		PrintHelp();
-		return 0;
-	}
-	const Config c = ParseOptions(argc, argv);
 	// Use the same identity transform and mesh loader as an untransformed
 	// renderer object. Only the PDE entry point requires a watertight mesh.
 	SceneObject boundary(Vector3f(0), Vector3f(0), 1.0f);
 	boundary.CreatePrimitivesFromMesh(c.mesh.string(), true);
 	const PDESolver solver(boundary);
 	const BVH& mesh = solver.GetBVH();
+	if (interactive && !AskSettings(c, mesh.GetBounds()))
+		return false;
 	const Slice slice = MakeSlice(c, mesh, mesh.GetBounds());
 	const auto field = [kind = c.kind](const Vector3d& p) { return GetExactValue(kind, p); };
 	std::cout << "CPU " << (c.options.method == PDESolver::WALK_ON_SPHERES ? "WoS" : "WoP") << " | "
@@ -269,6 +446,60 @@ try
 		std::cout << " | " << result.probes << " probes | " << result.reused << " reused exits";
 	std::cout << '\n';
 	SaveResults(c, slice, result);
+	return true;
+}
+} // namespace
+
+int main(int argc, char** argv)
+try
+{
+	Config c;
+	const fs::path meshes = "scenes/mesh";
+	c.meshDirectory = fs::absolute(argv[0]).parent_path() / meshes;
+	if (!fs::is_regular_file(c.meshDirectory / "spot_smooth.obj"))
+		c.meshDirectory = meshes;
+	c.mesh = c.meshDirectory / "spot_smooth.obj";
+
+	if (argc > 1)
+	{
+		if (argc == 2 && std::string(argv[1]) == "--help")
+		{
+			PrintHelp();
+			return 0;
+		}
+		for (int i = 1; i < argc; i += 2)
+		{
+			if (i + 1 == argc)
+				throw std::invalid_argument(std::string("Missing value for ") + argv[i]);
+			SetOption(c, argv[i], argv[i + 1]);
+		}
+		RunSolver(c, false);
+		return 0;
+	}
+
+	std::cout << "PDESolver | CPU\n"
+	          << "Press Enter to accept the setting in brackets. Type Q at any prompt to quit.\n"
+	          << "Working directory: " << fs::current_path().string() << '\n';
+	for (;;)
+	{
+		// Only a successful solve should replace the previous defaults.
+		Config next = c;
+		if (!AskMesh(next))
+			break;
+		try
+		{
+			if (!RunSolver(next, true))
+				break;
+			c = next;
+		}
+		catch (const std::exception& error)
+		{
+			std::cout << "Could not complete the solve. " << error.what() << '\n';
+			continue;
+		}
+		if (!AskYesNo("\nSet up another solve with these values as defaults?").value_or(false))
+			break;
+	}
 	return 0;
 }
 catch (const std::exception& e)

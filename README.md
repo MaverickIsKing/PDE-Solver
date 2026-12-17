@@ -5,9 +5,19 @@ This project extends [MaverickRenderer](https://github.com/MaverickIsKing/Maveri
 | Program | Entry point | What it does |
 | --- | --- | --- |
 | `MaverickRenderer` | [main.cpp](source/main.cpp) | Path traces the [Cornell box](scenes/scene19_2.xml) in a live MiniFB window. |
-| `PDESolver` | [PDEMain.cpp](source/PDEMain.cpp) | Estimates a scalar field inside a triangle mesh and writes a BMP slice and a CSV of samples. |
+| `PDESolver` | [PDEMain.cpp](source/PDEMain.cpp) | Guides you through the settings, estimates a scalar field inside a mesh and writes a BMP slice and a CSV of samples. |
 
 ## Build and run
+
+### Windows with CMake Tools
+
+1. Open the `PDE-Solver` folder containing `CMakeLists.txt`. With Visual Studio 2026 and CMake 4.2 or newer, select the `vs2026` configure preset and the `vs2026-release` build preset. You can also configure with your installed C++17 toolchain.
+2. Build the project and select **PDESolver** as the launch target. Run it in a terminal that accepts keyboard input. Leave the launch arguments empty.
+3. Press **Enter** at each of the nine prompts to run the Spot example, or type a different value at any prompt. The solver prints the full paths to the image and samples.
+
+Select **MaverickRenderer** instead to open the original Cornell box preview. You can run the test suite through CTest.
+
+### macOS and Linux
 
 Use CMake 3.16 or newer, a C++17 compiler and a C compiler for MiniFB. The preview needs a desktop display. On Linux the default MiniFB backend uses X11 and OpenGL development packages. See the [MiniFB platform notes](minifb/README.md).
 
@@ -23,7 +33,7 @@ Run either program from the repository root on macOS or Linux.
 
 ```sh
 ./build/MaverickRenderer
-./build/PDESolver --method wop --case harmonic --walks 32 --seed 1 --out results/spot
+./build/PDESolver
 ```
 
 For a solver-only build on a machine without window libraries, use a separate build directory.
@@ -32,25 +42,8 @@ For a solver-only build on a machine without window libraries, use a separate bu
 cmake -S . -B build/headless -DBUILD_RENDERER=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build/headless --parallel
 (cd build/headless && ctest --output-on-failure)
-./build/headless/PDESolver --mesh scenes/mesh/cube.obj --method wos --case poisson --size 64 --out results/cube
+./build/headless/PDESolver
 ```
-
-### Windows with Visual Studio 2026
-
-Install the Desktop development with C++ workload, x64 tools, a Windows SDK and CMake 4.2 or newer. From a Developer PowerShell in the repository root, run the included script.
-
-```powershell
-.\windows.cmd
-```
-
-The script builds both programs, runs CTest and writes `results\cpu-probes` and `results\cpu-spheres` as BMP and CSV pairs. Start the preview separately, or run another solver experiment.
-
-```powershell
-.\build\vs2026\Release\MaverickRenderer.exe
-.\build\vs2026\Release\PDESolver.exe --method wop --case poisson --out results\spot-poisson
-```
-
-To open the generated solution, run `cmake --open build\vs2026` and select **MaverickRenderer** or **PDESolver** as the startup project.
 
 ## Render a scene
 
@@ -64,27 +57,35 @@ Pass a different XML file to change scenes without recompiling.
 
 [SceneLoader.cpp](source/SceneLoader.cpp) resolves meshes under `mesh/` and textures under `texture/` relative to the XML file. [Renderer.cpp](source/Renderer.cpp) uses the camera, materials, lights and nearest ray intersections to estimate radiance.
 
-## Solve a field
+## Solve a field interactively
 
-The solver uses Dirichlet boundary values and a constant source. The three built-in cases have exact solutions for error checks. The CLI uses the original mesh coordinates, so the default [Spot mesh](scenes/mesh/spot_smooth.obj) is untransformed. Each query lies on one YZ slice, but the random walks move throughout the 3D interior.
+Start `PDESolver` with no arguments. Each prompt explains the choice and shows the current default in brackets. **Enter** accepts the displayed value, **Q** quits, and invalid entries get another try. The solve begins after you choose the output prefix.
 
-| Option | Default | Meaning |
+| Prompt | First run | How to choose |
 | --- | --- | --- |
-| `--mesh FILE` | Spot | Closed OBJ with shared position indices. Normals, materials and UVs are optional. |
-| `--method wop` or `wos` | `wop` | Walk on Probes shares samples across queries. Walk on Spheres starts at each query. |
-| `--case` | `harmonic` | `harmonic` solves Laplace, `poisson` uses source 3 and `constant` checks a uniform field of 1. |
-| `--size` | 128 | Square image width from 2 to 2048. |
-| `--slice` | Bounding box midpoint | X coordinate in mesh units. |
-| `--walks` | 32 | Paths per probe for WoP or per interior query for WoS. |
-| `--seed` | 1 | Unsigned 64-bit seed for the solver's own sampler. |
-| `--epsilon` | 0.0005 | Distance to the surface at which a walk projects to the nearest boundary point. |
-| `--out` | `field` | Output prefix. The solver creates parent directories as needed. |
+| Mesh | 1 · Spot | Choose `1` for [Spot](scenes/mesh/spot_smooth.obj), `2` for the cube or paste a closed OBJ file path. Paths may contain spaces. |
+| Method | 1 · WoP | `1` shares samples across points with Walk on Probes. `2` starts independent walks at each point with Walk on Spheres. |
+| Problem | 1 · Harmonic | `1` solves Laplace's equation, `2` solves Poisson with source 3, and `3` checks a constant solution of 1. |
+| Image size | 128 | Width and height in pixels, from 2 to 2048. Larger images take longer. |
+| Slice X | Mesh midpoint | Choose an X coordinate inside the displayed bounds or type `M` for the midpoint. The image is a YZ slice. Walks move in 3D. |
+| Walks | 32 | Paths per probe for WoP or per interior point for WoS. Increasing this usually reduces noise. |
+| Boundary tolerance | 0.0005 | Stop within this positive distance of the surface in mesh units. Smaller values typically require more steps. |
+| Seed | 1 | Use the same nonnegative integer to reproduce a run or change it to sample new paths. |
+| Output prefix | `field` | For example, `results/spot` produces `results/spot.bmp` and `results/spot.csv` under the working directory shown at startup. |
+
+If either output exists, press **Enter** to keep it. The next prompt suggests an unused prefix such as `field_1`. Press **Enter** again to accept it, or type a name of your own. To replace existing files, answer **Y** at the overwrite prompt.
+
+After the solve, press **Y** to reuse your choices as the next defaults or **Enter** to finish. Changing meshes resets the slice to the new midpoint.
+
+For unattended runs, the existing command-line options are still available through `PDESolver --help`.
+
+### Read the results
 
 The BMP maps the estimated field to blue, teal and yellow. Each image scales independently. Exterior pixels are black. For numerical comparisons, use the CSV columns `exact`, `estimate` and `error` (estimate minus exact). For WoP, `starts_only` reconstructs the same queries using only the launch sample from each path.
 
 ![Exact field on Spot and absolute error from the same paths with and without intermediate exits](docs/spot-comparison.png)
 
-The harmonic example above uses 5,928 interior queries, 644 probes and 20,608 paths. At seed 1, reusing 28,147 intermediate exits reduced root mean square error (RMSE) from 0.010438 to 0.005165. The two error panels use the same scale. Reused exits are correlated with the paths that produced them.
+The first-run defaults use 5,928 interior queries, 644 probes and 20,608 paths on the untransformed Spot mesh. At seed 1, reusing 28,147 intermediate exits reduced root mean square error (RMSE) from 0.010438 to 0.005165. The two error panels use the same scale. Reused exits are correlated with the paths that produced them.
 
 These are the mean errors across [16 paired seeds per problem](docs/spot-errors.csv) on Apple Silicon, using the renderer's float vertices and double-precision walks.
 
@@ -93,7 +94,7 @@ These are the mean errors across [16 paired seeds per problem](docs/spot-errors.
 | Harmonic | 0.00965 | 0.00546 |
 | Poisson | 0.01080 | 0.00620 |
 
-Both estimates use WoP. To compare WoP and WoS, match total path count or elapsed time. The two methods interpret `--walks` differently.
+Both estimates use WoP. To compare WoP and WoS, match total path count or elapsed time because the walk count has a different meaning for each method.
 
 ## Use the solver from renderer code
 

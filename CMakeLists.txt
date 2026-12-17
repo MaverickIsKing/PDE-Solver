@@ -24,12 +24,13 @@ target_link_libraries(Walks PUBLIC Geometry)
 add_executable(PDESolver source/PDEMain.cpp)
 target_link_libraries(PDESolver PRIVATE Walks)
 
-# Keep the default mesh beside the solver so it can run from any directory.
-set(SPOT_MESH scenes/mesh/spot_smooth.obj)
+# Both built-in choices should work from a terminal or the IDE's working directory.
 add_custom_command(TARGET PDESolver POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/${SPOT_MESH}" "$<TARGET_FILE_DIR:PDESolver>/${SPOT_MESH}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh/spot_smooth.obj"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh/cube.obj"
+        "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh"
     VERBATIM)
 set_property(TARGET PDESolver PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:PDESolver>")
 
@@ -60,6 +61,8 @@ if(BUILD_TESTING)
     add_test(NAME invalid_walks COMMAND PDESolver --walks 0)
     add_test(NAME open_mesh COMMAND PDESolver --mesh "${CMAKE_CURRENT_SOURCE_DIR}/tests/open.obj")
     set_tests_properties(invalid_walks open_mesh PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME interactive_setup COMMAND ${CMAKE_COMMAND}
+        "-DSOLVER=$<TARGET_FILE:PDESolver>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/TestInteractive.cmake")
 
     if(BUILD_RENDERER)
         add_executable(SceneTests tests/TestScene.cpp)
