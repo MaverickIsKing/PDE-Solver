@@ -4,10 +4,9 @@
 *.csv text eol=lf
 *.bmp binary
 *.png binary
+*.gif binary
 
 # Keep the language breakdown focused on the solver and its tests.
 glm/** linguist-vendored
 minifb/** linguist-vendored
 source/tiny_obj_loader.h linguist-vendored
-source/tinyxml2.* linguist-vendored
-source/stb_image.h linguist-vendored

@@ -1,8 +1,10 @@
 #include "PDESolver.h"
+#include "PDEKernel.h"
 #include "PDESampler.h"
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -78,6 +80,34 @@ void TestSampling()
 	}
 }
 
+void TestScreenedKernel()
+{
+	CheckNear(PDEKernel::LogCenterWeight(0), 0, 0, "Zero absorption");
+	CheckNear(PDEKernel::LogCenterWeight(1000), std::log(2000.0) - 1000, 1e-12, "Strong absorption");
+	CheckNear(PDEKernel::RadialLoss(0, 1e-16, 0.25) / 1e-16, 0.125, 1e-14, "Weak absorption");
+
+	// exp(k*z) solves the homogeneous screened equation. Integrate the
+	// corrected density independently of the sampler, including near the
+	// largest permitted offset and screening strength on a probe.
+	constexpr int count = 2048;
+	for (double k : {0.1, 2.0})
+		for (double a : {-0.599, 0.0, 0.599})
+		{
+			double sum = 0;
+			for (int i = 0; i <= count; ++i)
+			{
+				const double z = 2.0 * i / count - 1;
+				const Vector3d n(std::sqrt(1 - z * z), 0, z);
+				const double invPdf = std::pow(1 + a * a - 2 * a * z, 1.5) / (1 - a * a);
+				const double logWeight = PDEKernel::LogExitWeight(k * k, {0, 0, a}, n, invPdf);
+				Check(std::isfinite(logWeight) && logWeight <= 0, "Invalid absorption factor");
+				const int weight = (i == 0 || i == count) ? 1 : (i % 2 ? 4 : 2);
+				sum += weight * std::exp(k * z + logWeight) / invPdf;
+			}
+			CheckNear(sum / (3 * count), std::exp(k * a), 1e-7, "Screened Poisson integral");
+		}
+}
+
 void TestBoundary(const PDESolver& solver, PDESolver::Options options)
 {
 	const PDESolver::Problem linear{[](const Vector3d& p) { return p.x; }};
@@ -142,6 +172,73 @@ void TestFields(const PDESolver& solver, PDESolver::Options options)
 		}
 	}
 }
+
+void TestCoefficients(const PDESolver& solver, PDESolver::Options options)
+{
+	const std::vector<Vector3d> points{{0, 0, 0}, {0.2, -0.1, 0.1}, {0.72, 0.1, 0}, {-0.68, 0, 0.1}};
+	options.walks = 4096;
+	const auto checkField = [&](const PDESolver::Problem& problem, double tolerance, const char* name) {
+		const auto result = solver.Solve(problem, points, options);
+		const bool probes = options.method == PDESolver::WALK_ON_PROBES;
+		if (probes)
+			Check(result.reused > 0, "No reused exits in coefficient test");
+		for (size_t i = 0; i < points.size(); ++i)
+		{
+			const double exact = problem.boundary(points[i]);
+			CheckNear(result.values.at(i), exact, tolerance, name);
+			if (probes)
+				CheckNear(result.startsOnly.at(i), exact, tolerance, name);
+		}
+	};
+
+	// Constant data equal to source/absorption must stay constant even
+	// when a large absorption coefficient forces smaller probes.
+	checkField({[](const Vector3d&) { return 0.5; }, 8.0, 16.0}, 1e-12, "Screened equilibrium");
+	checkField({[](const Vector3d& p) { return 0.2 + 0.6 * std::exp(1.5 * (p.x - 1)); },
+	            0.45, 2.25}, 0.025, "Screened Poisson");
+
+	// A drift along two axes fixes the sign of the first derivative.
+	PDESolver::Problem transport{[](const Vector3d& p) {
+		return 0.35 + 0.25 * (p.z - p.x) + 0.25 * p.y * p.y;
+	}};
+	transport.drift = {-1, 0, 1};
+	checkField(transport, 0.04, "Advection-diffusion");
+
+	// 2*u_xx + 0.5*u_yy cancels. The remaining -u_zz equals 0.6.
+	PDESolver::Problem diffusion{[](const Vector3d& p) {
+		return 0.5 + 0.1 * (p.x * p.x - 4 * p.y * p.y) - 0.3 * p.z * p.z;
+	}, 0.6};
+	diffusion.diffusion = {2, 0.5, 1};
+	checkField(diffusion, 0.035, "Anisotropic Poisson");
+}
+
+void TestInvalidCoefficients(const PDESolver& solver)
+{
+	const PDESolver::Problem flat{[](const Vector3d&) { return 1.0; }};
+	const auto reject = [&](const PDESolver::Problem& problem) {
+		try
+		{
+			solver.Solve(problem, {{0, 0, 0}}, {});
+		}
+		catch (const std::invalid_argument&)
+		{
+			return;
+		}
+		throw std::runtime_error("Invalid coefficients were accepted");
+	};
+	auto bad = flat;
+	bad.diffusion.y = 0;
+	reject(bad);
+	bad = flat;
+	bad.absorption = -1;
+	reject(bad);
+	bad = flat;
+	bad.drift.x = std::numeric_limits<double>::infinity();
+	reject(bad);
+	bad.drift.x = 1;
+	bad.source = 3;
+	reject(bad);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -154,12 +251,15 @@ try
 	TestGeometry(solver.GetBVH());
 	TestTransformedCube(argv[1]);
 	TestSampling();
+	TestScreenedKernel();
+	TestInvalidCoefficients(solver);
 	for (PDESolver::Method method : {PDESolver::WALK_ON_SPHERES, PDESolver::WALK_ON_PROBES})
 	{
 		PDESolver::Options options;
 		options.method = method;
 		TestBoundary(solver, options);
 		TestFields(solver, options);
+		TestCoefficients(solver, options);
 	}
 	std::cout << "Cube geometry, sampling, WoS and WoP tests passed.\n";
 	return 0;

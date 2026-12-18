@@ -1,65 +1,37 @@
 #include "Scene.h"
-#include "Material.h" // Scene deletes its materials, so it needs the complete type.
-#include "Octree.h"
 #include "BVH.h"
+#include "Octree.h"
+#include <stdexcept>
 
-SceneObject* Scene::Intersect(Ray ray, Intersection& isect) const {
-	SceneObject* pHitObject = nullptr;
-	if (mOctree)
-	{
-		Primitive* pHitPrimitive = mOctree->RayIntersect(ray, isect);
-		if (pHitPrimitive)
-		{
-			pHitObject = pHitPrimitive->GetSceneObject();
-		}
-	}
-	else if (mBVH)
-	{
-		Primitive* pHitPrimitive = mBVH->RayIntersect(ray, isect);
-		if (pHitPrimitive)
-		{
-			pHitObject = pHitPrimitive->GetSceneObject();
-		}
-	}
-	else
-	{
-		for (const auto& pSceneObject : mSceneObjects) {
-			if (pSceneObject->Intersect(ray, isect)) {
-				ray.maxt = isect.t;
-				pHitObject = pSceneObject;
-			}
-		}
-	}
-	return pHitObject;
-}
-
-SceneObject* Scene::CreateSceneObject(const Vector3f& position, const Vector3f& euler, float scale) {
-	SceneObject* pSceneObject = new SceneObject(position, euler, scale);
-	mSceneObjects.push_back(pSceneObject);
-	return pSceneObject;
-}
-
-Texture* Scene::GetOrCreateTexture(const std::string& filePath)
+void Scene::ClearAcceleration()
 {
-	if (mTextures.find(filePath) != mTextures.end())
-	{
-		return mTextures[filePath];
-	}
+	delete mOctree;
+	mOctree = nullptr;
+	delete mBVH;
+	mBVH = nullptr;
+}
 
-	Texture* pTexture = Texture::CreateFromFile(filePath);
-	if (pTexture == nullptr)
-		return nullptr;
+Scene::~Scene()
+{
+	ClearAcceleration();
+	for (SceneObject* object : mSceneObjects)
+		delete object;
+}
 
-	mTextures[filePath] = pTexture;
-	return pTexture;
+SceneObject* Scene::CreateSceneObject(const Vector3f& position, const Vector3f& euler, float scale)
+{
+	// A new object invalidates the old spatial index.
+	ClearAcceleration();
+	mSceneObjects.push_back(new SceneObject(position, euler, scale));
+	return mSceneObjects.back();
 }
 
 AABB Scene::GetBounds() const
 {
 	AABB aabb;
-	for (SceneObject* pSceneObject : mSceneObjects)
+	for (const SceneObject* object : mSceneObjects)
 	{
-		AABB bounds = pSceneObject->GetBounds();
+		const AABB bounds = object->GetBounds();
 		aabb.min = glm::min(aabb.min, bounds.min);
 		aabb.max = glm::max(aabb.max, bounds.max);
 	}
@@ -68,43 +40,33 @@ AABB Scene::GetBounds() const
 
 void Scene::BuildOctree()
 {
+	if (mSceneObjects.empty())
+		throw std::logic_error("Cannot build an empty scene");
+	ClearAcceleration();
 	mOctree = new Octree(this);
 }
 
 void Scene::BuildBVH()
 {
-	mBVH = new BVH(this, BVH::Spliter::MIDDLE_SPLIT);
+	if (mSceneObjects.empty())
+		throw std::logic_error("Cannot build an empty scene");
+	ClearAcceleration();
+	mBVH = new BVH(this, BVH::MIDDLE_SPLIT);
 }
 
-Scene::~Scene() {
-	if (mOctree)
+SceneObject* Scene::Intersect(Ray ray, Intersection& isect) const
+{
+	if (mOctree || mBVH)
 	{
-		delete mOctree;
+		Primitive* hit = mOctree ? mOctree->RayIntersect(ray, isect) : mBVH->RayIntersect(ray, isect);
+		return hit ? hit->GetSceneObject() : nullptr;
 	}
-
-	if (mBVH)
-	{
-		delete mBVH;
-	}
-
-	for (SceneObject* pSceneObject : mSceneObjects) {
-		if (pSceneObject) {
-			delete pSceneObject;
+	SceneObject* hit = nullptr;
+	for (auto* object : mSceneObjects)
+		if (object->Intersect(ray, isect))
+		{
+			ray.maxt = isect.t;
+			hit = object;
 		}
-	}
-
-	for (Light* pLight : mLights) {
-		if (pLight) {
-			delete pLight;
-		}
-	}
-
-	for (auto& pair : mMaterials) {
-		delete pair.second;
-	}
-
-	for (auto& pair : mTextures)
-	{
-		delete pair.second;
-	}
+	return hit;
 }

@@ -4,7 +4,7 @@
     {
       "name": "vs2026",
       "displayName": "Visual Studio 2026 · x64",
-      "description": "Build MaverickRenderer, PDESolver and their tests with MSVC.",
+      "description": "Build PDESolver, MiniFB playback and CPU tests with MSVC.",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -14,7 +14,7 @@
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/vs2026",
       "cacheVariables": {
-        "BUILD_RENDERER": "ON",
+        "BUILD_PDE_PREVIEW": "ON",
         "BUILD_TESTING": "ON"
       }
     }

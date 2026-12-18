@@ -2,8 +2,24 @@
 #include "BVH.h"
 #include <functional>
 
-// Solve -Delta u = source inside one closed SceneObject. The BVH borrows
-// the object's world-space triangles, so keep the object alive during use.
+// The slice selects the starting points. All walks move freely in 3D.
+struct PDESlice
+{
+	int size;
+	Vector3d center;
+	double spacing;
+	std::vector<Vector3d> points;
+	std::vector<int> pixels;
+
+	Vector3d GetPoint(int row, int col) const
+	{
+		return {center.x, center.y + (size / 2.0 - row - 0.5) * spacing,
+		        center.z + (size / 2.0 - col - 0.5) * spacing};
+	}
+};
+
+// Solve steady and transient problems inside one closed SceneObject. The BVH
+// borrows the object's world-space triangles, so keep it alive during use.
 class PDESolver
 {
 public:
@@ -15,8 +31,14 @@ public:
 
 	struct Problem
 	{
+		// -div(D grad u) + drift.grad u + absorption*u = source.
+		// D is diagonal and all coefficients are constant in world coordinates.
+		// A nonzero drift currently requires a zero source.
 		std::function<double(const Vector3d&)> boundary;
 		double source = 0.0;
+		double absorption = 0.0;
+		Vector3d drift{0};
+		Vector3d diffusion{1};
 	};
 
 	struct Options
@@ -36,9 +58,36 @@ public:
 		uint64_t reused = 0; // Intermediate exits are correlated with their paths.
 	};
 
+	struct HeatProblem
+	{
+		std::function<double(const Vector3d&)> initial;
+		std::function<double(const Vector3d&, double)> boundary;
+	};
+
+	struct HeatOptions
+	{
+		double diffusivity = 0.1; // World length squared per unit of time.
+		double duration = 0.2;
+		int frames = 61; // Includes both the initial and final states.
+		Options sampling{WALK_ON_SPHERES, 128};
+		unsigned workers = 1; // Use more only for thread-safe initial and boundary functions.
+	};
+
+	struct HeatResult
+	{
+		std::vector<Result> frames; // Same query order at each observation time.
+		uint64_t steps = 0; // Sphere samples shared across all frames.
+	};
+
 	explicit PDESolver(const SceneObject& boundary) : mBVH(boundary) {}
 	const BVH& GetBVH() const { return mBVH; }
+	PDESlice MakeSlice(int size, double x) const;
 	Result Solve(const Problem& problem, const std::vector<Vector3d>& points, const Options& options) const;
+	HeatResult SolveHeat(const HeatProblem& problem, const std::vector<Vector3d>& points, const HeatOptions& options) const;
+	HeatResult SolveHeat(const HeatProblem& problem, const PDESlice& slice, const HeatOptions& options) const
+	{
+		return SolveHeat(problem, slice.points, options);
+	}
 
 private:
 	BVH mBVH;

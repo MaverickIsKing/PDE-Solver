@@ -24,6 +24,14 @@ public:
 	explicit PDESampler(std::uint64_t seed) : mGenerator(seed) {}
 	Vector3d UniformSampleSphere() { return GetDirection(2.0 * Random01() - 1.0); }
 
+	// Heat walks also sample when the particle leaves the unit ball and
+	// where it is if time runs out first. See HeatSolver.cpp.
+	double SampleHeatExitTime();
+	double SampleHeatRadius(double time);
+	// A smaller step inside a probe, conditioned on the shared exit n.
+	Vector3d SampleProbeDirection(const Vector3d& a, double radius, const Vector3d& n);
+	std::uint64_t NextSeed() { return mGenerator(); }
+
 	// For |a| < 1 the first exit n on the unit sphere has density
 	// (1-|a|^2)/|n-a|^3 relative to uniform surface probability.
 	Vector3d SampleExit(const Vector3d& a)

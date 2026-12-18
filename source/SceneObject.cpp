@@ -79,8 +79,8 @@ void SceneObject::CreatePrimitivesFromMesh(const std::string& meshFilePath, bool
 	std::string warn;
 	std::string err;
 
-	// A PDE domain only needs positions. Avoid resolving external material
-	// files and let the regular renderer keep its original OBJ loading path.
+	// A closed PDE boundary only needs vertex positions and face indices.
+	// Keep the original OBJ loading path for general ray queries.
 	bool ret;
 	if (requireClosed)
 	{

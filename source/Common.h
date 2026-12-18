@@ -1,6 +1,5 @@
 #pragma once
-// Shared geometry also builds in the headless PDE solver. Only Renderer.cpp
-// uses MiniFB, so include the standard types and math functions directly.
+// The geometry and PDE libraries stay independent of the MiniFB window.
 #include <algorithm>
 #include <cfloat>
 #include <cmath>

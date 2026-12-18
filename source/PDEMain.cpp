@@ -1,51 +1,101 @@
-#include "PDESolver.h"
+#include "PDEImage.h"
+#include "Scene.h"
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace
 {
-// Each example gives both boundary data for the walks and an interior
-// reference for measuring error. Only the CLI evaluates the latter.
-enum BoundaryKind
+enum ProblemKind
 {
 	HARMONIC,
 	POISSON,
-	CONSTANT
+	CONSTANT,
+	SCREENED,
+	ADVECTION,
+	ANISOTROPIC,
+	HEAT
 };
 
-double GetSource(BoundaryKind kind)
-{
-	return kind == POISSON ? 3.0 : 0.0;
-}
-
-double GetExactValue(BoundaryKind kind, const Vector3d& p)
-{
-	if (kind == CONSTANT)
-		return 1.0;
-	// Delta(|p|^2) = 6 in three dimensions.
-	return 0.45 + 0.32 * p.z + 0.25 * (p.y * p.y - p.x * p.x) - GetSource(kind) * glm::dot(p, p) / 6.0;
-}
+const char* const problems[] = {"1 Harmonic", "2 Poisson", "3 Constant", "4 Screened Poisson",
+                                "5 Advection-diffusion", "6 Anisotropic diffusion", "7 Heat equation"};
 
 namespace fs = std::filesystem;
 
 struct Config
 {
 	fs::path meshDirectory, mesh, out = "field";
+	bool saveFiles = true; // Scripted runs keep their existing exports. Ask on each interactive run.
 	int size = 128;
 	std::optional<double> slice;
-	BoundaryKind kind = HARMONIC;
+	ProblemKind kind = HARMONIC;
+	double absorption = 4.0, drift = 2.0, diffusion = 4.0;
 	PDESolver::Options options;
+	int heatSize = 80;
+	PDESolver::HeatOptions heat;
+
+	// Keep the last steady method and heat method independently.
+	PDESolver::Options& Sampling() { return kind == HEAT ? heat.sampling : options; }
 };
+
+// Each example supplies exact boundary values. Only the CLI evaluates that
+// function at interior points to measure the error after the walks finish.
+PDESolver::Problem GetProblem(const Config& c, const AABB& box)
+{
+	// Normalize the new examples by the longest half-extent, so their
+	// controls have the same meaning for OBJ files in different units.
+	const Vector3d half = (Vector3d(box.max) - Vector3d(box.min)) * 0.5;
+	const Vector3d center = Vector3d(box.min) + half;
+	const double length = std::max({half.x, half.y, half.z});
+	PDESolver::Problem problem;
+	if (c.kind == SCREENED)
+	{
+		// Both exponentials solve the homogeneous screened equation.
+		problem.absorption = c.absorption / (length * length);
+		problem.source = 0.2 * problem.absorption;
+		problem.boundary = [center, length, k = std::sqrt(c.absorption)](const Vector3d& p) {
+			const Vector3d q = (p - center) / length;
+			return 0.2 + 0.4 * (std::exp(k * (q.z - 1)) + std::exp(-k * (q.y + 1)));
+		};
+	}
+	else if (c.kind == ADVECTION)
+	{
+		// The second Y derivative balances drift times the first Z derivative.
+		problem.drift.z = c.drift / length;
+		problem.boundary = [center, length, drift = c.drift](const Vector3d& p) {
+			const Vector3d q = (p - center) / length;
+			return 0.5 + 0.25 * q.z + 0.125 * drift * q.y * q.y;
+		};
+	}
+	else if (c.kind == ANISOTROPIC)
+	{
+		// D_y * u_yy + u_zz = 0, even when diffusion along Y differs.
+		problem.diffusion.y = c.diffusion;
+		problem.boundary = [center, length, d = c.diffusion](const Vector3d& p) {
+			const Vector3d q = (p - center) / length;
+			return 0.45 + 0.25 * q.z + 0.45 * (q.y * q.y - d * q.z * q.z) / std::max(d, 1.0);
+		};
+	}
+	else if (c.kind == CONSTANT)
+		problem.boundary = [](const Vector3d&) { return 1.0; };
+	else
+	{
+		problem.source = c.kind == POISSON ? 3.0 : 0.0;
+		problem.boundary = [source = problem.source](const Vector3d& p) {
+			// Delta(|p|^2) = 6 in three dimensions.
+			return 0.45 + 0.32 * p.z + 0.25 * (p.y * p.y - p.x * p.x) - source * glm::dot(p, p) / 6.0;
+		};
+	}
+	return problem;
+}
 
 void PrintHelp()
 {
@@ -53,16 +103,26 @@ void PrintHelp()
 
 Launch PDESolver without arguments for guided setup. Press Enter at each
 prompt to accept the value in brackets, or type Q to quit.
+Enter skips saving at the interactive save prompt. MiniFB still displays
+the field in a terminal when enabled. Press Esc to return.
+Scripted runs and redirected input skip the window.
 
 For scripted runs:
   --mesh FILE                 OBJ boundary (default: bundled Spot)
-  --method wos|wop            Walk on Spheres or Walk on Probes (default: wop)
-  --case harmonic|poisson|constant
-  --size N                    Resolution of square slice, 2 to 2048 (128)
+  --method wos|wop            Walk on Spheres or Walk on Probes. Steady wop, heat wos
+  --case harmonic|poisson|constant|screened|advection|anisotropic|heat
+  --absorption A              Screened Poisson strength, positive (4)
+  --drift B                   Advection along Z, signed Peclet number (2)
+  --diffusion D               Anisotropic Y/X diffusivity ratio, positive (4)
+  --size N                    Slice width in pixels. Steady 2 to 2048 (128), heat 8 to 160 (80)
+  --diffusivity D             Heat diffusivity in normalized coordinates (0.1)
+  --duration T                Heat simulation end time, positive (0.2)
+  --frames N                  Heat snapshots including both endpoints, 2 to 241 (61)
   --slice X                   Object-space x coordinate (default: box midpoint)
-  --walks N                   Walks per query (WoS) or probe (WoP), default 32
+  --walks N                   Paths per query (WoS) or probe (WoP). Steady 32, heat 128
   --epsilon E                 Boundary tolerance in OBJ units (0.0005)
   --seed N                    Unsigned 64-bit seed (1)
+  --save yes|no               Save both files, final frame for heat (yes for scripted runs)
   --out PREFIX                Write PREFIX.csv and PREFIX.bmp (field)
 )";
 }
@@ -96,6 +156,15 @@ double ParseReal(const std::string& s)
 	return n;
 }
 
+bool ParseYesNo(const std::string& answer)
+{
+	if (answer == "n" || answer == "N" || answer == "no")
+		return false;
+	if (answer == "y" || answer == "Y" || answer == "yes")
+		return true;
+	throw std::invalid_argument("Enter Y or N.");
+}
+
 // Both input modes validate each setting before changing the current value.
 void SetOption(Config& c, const std::string& key, const std::string& value)
 {
@@ -110,6 +179,8 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 			throw std::invalid_argument("Cannot find mesh file " + file.string());
 		c.mesh = file;
 	}
+	else if (key == "--save")
+		c.saveFiles = ParseYesNo(value);
 	else if (key == "--out")
 	{
 		const fs::path prefix = value;
@@ -120,22 +191,46 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 	else if (key == "--size")
 	{
 		const int size = ParseInteger<int>(value);
+		if (c.kind == HEAT)
+		{
+			if (size < 8 || size > 160)
+				throw std::invalid_argument("Enter a heat image size from 8 to 160.");
+			c.heatSize = size;
+			return;
+		}
 		if (size < 2 || size > 2048)
 			throw std::invalid_argument("Enter an image size from 2 to 2048.");
 		c.size = size;
+	}
+	else if (key == "--frames")
+	{
+		const int frames = ParseInteger<int>(value);
+		if (frames < 2 || frames > 241)
+			throw std::invalid_argument("Enter a frame count from 2 to 241.");
+		c.heat.frames = frames;
+	}
+	else if (key == "--duration" || key == "--diffusivity")
+	{
+		const double number = ParseReal(value);
+		if (number <= 0)
+			throw std::invalid_argument("Enter a positive value.");
+		if (key == "--duration")
+			c.heat.duration = number;
+		else
+			c.heat.diffusivity = number;
 	}
 	else if (key == "--walks")
 	{
 		const int walks = ParseInteger<int>(value);
 		if (walks < 1)
 			throw std::invalid_argument("Enter at least one walk.");
-		c.options.walks = walks;
+		c.Sampling().walks = walks;
 	}
 	else if (key == "--seed")
 	{
 		if (!value.empty() && value.front() == '-')
 			throw std::invalid_argument("Enter a nonnegative integer for the seed.");
-		c.options.seed = ParseInteger<std::uint64_t>(value);
+		c.Sampling().seed = ParseInteger<std::uint64_t>(value);
 	}
 	else if (key == "--slice")
 	{
@@ -149,14 +244,14 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 		const double epsilon = ParseReal(value);
 		if (epsilon <= 0)
 			throw std::invalid_argument("Enter a tolerance greater than zero.");
-		c.options.epsilon = epsilon;
+		c.Sampling().epsilon = epsilon;
 	}
 	else if (key == "--method")
 	{
 		if (value == "1" || value == "wop" || value == "WoP")
-			c.options.method = PDESolver::WALK_ON_PROBES;
+			c.Sampling().method = PDESolver::WALK_ON_PROBES;
 		else if (value == "2" || value == "wos" || value == "WoS")
-			c.options.method = PDESolver::WALK_ON_SPHERES;
+			c.Sampling().method = PDESolver::WALK_ON_SPHERES;
 		else
 			throw std::invalid_argument("Choose 1 (wop) or 2 (wos).");
 	}
@@ -168,8 +263,32 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 			c.kind = POISSON;
 		else if (value == "3" || value == "constant" || value == "Constant")
 			c.kind = CONSTANT;
+		else if (value == "4" || value == "screened" || value == "Screened")
+			c.kind = SCREENED;
+		else if (value == "5" || value == "advection" || value == "Advection")
+			c.kind = ADVECTION;
+		else if (value == "6" || value == "anisotropic" || value == "Anisotropic")
+			c.kind = ANISOTROPIC;
+		else if (value == "7" || value == "heat" || value == "Heat")
+			c.kind = HEAT;
 		else
-			throw std::invalid_argument("Choose 1 (harmonic), 2 (poisson) or 3 (constant).");
+			throw std::invalid_argument("Choose a problem from 1 to 7.");
+	}
+	else if (key == "--absorption")
+	{
+		const double strength = ParseReal(value);
+		if (strength <= 0)
+			throw std::invalid_argument("Absorption must be greater than zero.");
+		c.absorption = strength;
+	}
+	else if (key == "--drift")
+		c.drift = ParseReal(value);
+	else if (key == "--diffusion")
+	{
+		const double ratio = ParseReal(value);
+		if (ratio <= 0)
+			throw std::invalid_argument("The diffusion ratio must be greater than zero.");
+		c.diffusion = ratio;
 	}
 	else
 		throw std::invalid_argument("Unknown option " + key);
@@ -225,11 +344,14 @@ std::optional<bool> AskYesNo(const char* question)
 		std::string answer;
 		if (!ReadAnswer(answer))
 			return std::nullopt;
-		if (answer.empty() || answer == "n" || answer == "N" || answer == "no")
-			return false;
-		if (answer == "y" || answer == "Y" || answer == "yes")
-			return true;
-		std::cout << "Enter Y or N.\n";
+		try
+		{
+			return answer.empty() ? false : ParseYesNo(answer);
+		}
+		catch (const std::invalid_argument& error)
+		{
+			std::cout << error.what() << '\n';
+		}
 	}
 }
 
@@ -258,17 +380,49 @@ bool OutputExists(const fs::path& prefix)
 
 bool AskSettings(Config& c, const AABB& box)
 {
-	if (!Ask(c, "--method", "Method", c.options.method == PDESolver::WALK_ON_PROBES ? "1 WoP" : "2 WoS",
-	         "1  Walk on Probes (WoP) shares samples across points.\n"
-	         "2  Walk on Spheres (WoS) starts independent walks at each point."))
-		return false;
-	const char* problems[] = {"1 Harmonic", "2 Poisson", "3 Constant"};
 	if (!Ask(c, "--case", "Problem", problems[c.kind],
 	         "1  Harmonic solves Laplace's equation with no internal source.\n"
 	         "2  Poisson adds a uniform source of 3.\n"
-	         "3  Constant checks that the solution stays at 1 everywhere."))
+	         "3  Constant checks that the solution stays at 1 everywhere.\n"
+	         "4  Screened Poisson pulls the field toward an equilibrium of 0.2.\n"
+	         "5  Advection-diffusion transports the field along the Z axis.\n"
+	         "6  Anisotropic diffusion changes how fast the field spreads along Y.\n"
+	         "7  Heat equation follows a hot spot as it diffuses over time."))
 		return false;
-	if (!Ask(c, "--size", "Image size", c.size,
+	if (!Ask(c, "--method", "Method", c.Sampling().method == PDESolver::WALK_ON_PROBES ? "1 WoP" : "2 WoS",
+	         "1  Walk on Probes (WoP) shares samples across points.\n"
+	         "2  Walk on Spheres (WoS) starts independent walks at each point."))
+		return false;
+	if (c.kind == SCREENED && !Ask(c, "--absorption", "Absorption strength", c.absorption,
+	         "Use a positive number. Higher values shorten the reach of boundary data."))
+		return false;
+	if (c.kind == ADVECTION && !Ask(c, "--drift", "Z drift (Peclet number)", c.drift,
+	         "Positive values transport toward +Z, negative toward -Z. Zero stops transport.\n"
+	         "Start between -3 and 3. Strong drift can require many more walks."))
+		return false;
+	if (c.kind == ANISOTROPIC && !Ask(c, "--diffusion", "Y diffusion ratio", c.diffusion,
+	         "Use a positive ratio. 1 spreads equally in all directions.\n"
+	         "4 gives four times the diffusivity along Y as along X and Z."))
+		return false;
+	if (c.kind == HEAT)
+	{
+		std::cout << (c.Sampling().method == PDESolver::WALK_ON_PROBES ?
+		              "\nHeat WoP shares probe exits across points and tracks each point's travel time.\n" :
+		              "\nHeat WoS traces separate paths per point and reuses them across frames.\n");
+		if (!Ask(c, "--diffusivity", "Thermal diffusivity", c.heat.diffusivity,
+		         "Positive diffusivity in normalized mesh units. Larger values spread heat faster."))
+			return false;
+		if (!Ask(c, "--duration", "End time", c.heat.duration,
+		         "Simulate from time zero to this positive time. Longer runs let the hot spot cool further."))
+			return false;
+		if (!Ask(c, "--frames", "Frames", c.heat.frames,
+		         "Choose 2 to 241 snapshots including the start and end. More frames smooth the animation."))
+			return false;
+		if (!Ask(c, "--size", "Heat image size", c.heatSize,
+		         "Choose 8 to 160 pixels per side. A larger slice starts walks at more points."))
+			return false;
+	}
+	else if (!Ask(c, "--size", "Image size", c.size,
 	         "Square image width in pixels (2 to 2048). Larger images take longer."))
 		return false;
 
@@ -287,17 +441,27 @@ bool AskSettings(Config& c, const AABB& box)
 		c.slice = previousSlice;
 	}
 
-	const bool probes = c.options.method == PDESolver::WALK_ON_PROBES;
-	if (!Ask(c, "--walks", probes ? "Walks per probe" : "Walks per point", c.options.walks,
+	const auto& sampling = c.Sampling();
+	const bool probes = sampling.method == PDESolver::WALK_ON_PROBES;
+	if (!Ask(c, "--walks", probes ? "Walks per probe" : "Walks per point", sampling.walks,
 	         "Choose at least 1 path. More walks usually reduce noise but take longer."))
 		return false;
-	if (!Ask(c, "--epsilon", "Boundary tolerance (epsilon)", c.options.epsilon,
+	if (!Ask(c, "--epsilon", "Boundary tolerance (epsilon)", sampling.epsilon,
 	         "Stop this close to the surface in mesh units. Use a positive number.\n"
 	         "Smaller values usually reduce boundary error and require more steps."))
 		return false;
-	if (!Ask(c, "--seed", "Seed", c.options.seed,
+	if (!Ask(c, "--seed", "Seed", sampling.seed,
 	         "Use a nonnegative integer. Keep the seed to repeat a run or change it for new paths."))
 		return false;
+	// Saving is opt-in for each solve, even when reusing the last settings.
+	const auto save = AskYesNo(c.kind == HEAT ?
+	    "\nSave the final heat frame as BMP and CSV? Press Enter to skip saving." :
+	    "\nSave the BMP image and CSV samples? Press Enter to skip saving.");
+	if (!save.has_value())
+		return false;
+	c.saveFiles = *save;
+	if (!c.saveFiles)
+		return true;
 	while (Ask(c, "--out", "Output prefix", c.out.string(),
 	           "Enter a name without an extension. For example, results/spot creates\n"
 	           "results/spot.bmp (field image) and results/spot.csv (samples and errors)."))
@@ -317,135 +481,116 @@ bool AskSettings(Config& c, const AABB& box)
 	return false;
 }
 
-// Store only interior pixels. Each walk can leave the slice and explore the full volume.
-struct Slice
+// The comparison frames borrow both the slice and the numerical results.
+void Present(const Config& c, bool interactive, const std::vector<PDEImage>& frames)
 {
-	std::vector<Vector3d> points;
-	std::vector<int> pixels;
-};
-
-Slice MakeSlice(const Config& c, const BVH& mesh, const AABB& box)
-{
-	const Vector3d lo(box.min), hi(box.max), center = (lo + hi) * 0.5;
-	const double x = c.slice.value_or(center.x);
-	const double delta = 1.05 * std::max(hi.y - lo.y, hi.z - lo.z) / c.size;
-	Slice slice;
-	for (int row = 0; row < c.size; ++row)
-		for (int col = 0; col < c.size; ++col)
+	frames.back().PrintStats();
+	if (c.saveFiles)
+		frames.back().Save(c.out);
+	else
+		std::cout << "No files saved.\n";
+#ifdef PDE_WITH_MINIFB
+	if (interactive)
+	{
+		std::string method = c.options.method == PDESolver::WALK_ON_PROBES ? "WoP" : "WoS";
+		if (c.kind == HEAT)
 		{
-			Vector3d p{x, center.y + (c.size / 2.0 - row - 0.5) * delta,
-			           center.z + (c.size / 2.0 - col - 0.5) * delta};
-			if (!mesh.Contains(p))
-				continue;
-			slice.points.push_back(p);
-			slice.pixels.push_back(row * c.size + col);
+			const bool probes = c.heat.sampling.method == PDESolver::WALK_ON_PROBES;
+			method = std::string(probes ? "3D WoP - " : "3D WoS - ") + std::to_string(c.heat.sampling.walks)
+			         + (probes ? " walks per probe" : " walks per point");
 		}
-	if (slice.points.empty())
-		throw std::runtime_error("No interior pixels. Try another slice X or a larger image size.");
-	return slice;
+		PDEImage::Show(std::string(problems[c.kind]) + " - " + method, frames);
+	}
+#else
+	(void)interactive;
+#endif
 }
 
-// A 24-bit bottom-up bitmap opens in Windows Photos without a plotting runtime.
-void SaveBitmap(const fs::path& path, int side, const Slice& slice, const PDESolver::Result& result)
+void RunHeat(const Config& c, const PDESolver& solver, const PDESlice& slice, bool interactive)
 {
-	const unsigned stride = (3 * side + 3) & ~3u;
-	std::vector<unsigned char> data(54 + stride * side, 0);
-	auto put = [&](int off, unsigned x, int bytes = 4) {
-		for (int i = 0; i < bytes; ++i)
-			data[off + i] = static_cast<unsigned char>(x >> (8 * i));
+	// Start at the slice point furthest from the boundary. This keeps the
+	// heat source inside concave meshes even if the box center lies outside.
+	Vector3d center = slice.points.front(), nearest;
+	double best = -1;
+	for (const auto& p : slice.points)
+	{
+		const double distance = solver.GetBVH().ClosestPoint(p, nearest);
+		if (distance > best)
+		{
+			center = p;
+			best = distance;
+		}
+	}
+	const auto bounds = solver.GetBVH().GetBounds();
+	const Vector3d extent = Vector3d(bounds.max) - Vector3d(bounds.min);
+	const double length = 0.5 * std::max({extent.x, extent.y, extent.z});
+	auto options = c.heat;
+	options.diffusivity *= length * length;
+	options.workers = std::max(1u, std::thread::hardware_concurrency());
+
+	// The walk sees the Gaussian at t = 0 and on the mesh boundary.
+	// Evaluate the interior reference at positive times only after solving.
+	const double variance = 0.15 * 0.15 * length * length;
+	const auto exact = [center, variance, alpha = options.diffusivity](const Vector3d& p, double t) {
+		const double spread = variance + 2 * alpha * t;
+		const double ratio = variance / spread;
+		return ratio * std::sqrt(ratio) * std::exp(-glm::dot(p - center, p - center) / (2 * spread));
 	};
-	data[0] = 'B';
-	data[1] = 'M';
-	put(2, static_cast<unsigned>(data.size()));
-	put(10, 54);
-	put(14, 40);
-	put(18, side);
-	put(22, side);
-	put(26, 1, 2);
-	put(28, 24, 2);
-	put(34, stride * side);
-	auto range = std::minmax_element(result.values.begin(), result.values.end());
-	const double low = *range.first, high = *range.second;
-	std::cout << "Field range [" << low << ", " << high << "]\n";
-	const Vector3d blue(39, 63, 133), teal(21, 164, 152), yellow(252, 229, 112);
-	for (size_t i = 0; i < slice.pixels.size(); ++i)
+	const PDESolver::HeatProblem problem{[&](const Vector3d& p) { return exact(p, 0); }, exact};
+	const bool probes = options.sampling.method == PDESolver::WALK_ON_PROBES;
+	std::cout << "CPU 3D heat " << (probes ? "WoP" : "WoS") << " | " << slice.points.size() << " queries | " << options.frames
+	          << " frames | t = 0 to " << options.duration << " | " << options.sampling.walks
+	          << (probes ? " walks per probe | seed " : " walks per query | seed ") << options.sampling.seed << std::endl;
+	const auto start = std::chrono::steady_clock::now();
+	const auto result = solver.SolveHeat(problem, slice, options);
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	std::cout << "Solve time " << seconds << " s | " << result.frames.back().paths
+	          << " paths shared across frames | " << result.steps << " sphere samples\n";
+	if (probes)
+		std::cout << result.frames.back().probes << " probes | " << result.frames.back().reused << " reused exits\n";
+	std::vector<PDEImage> frames;
+	frames.reserve(result.frames.size());
+	for (int i = 0; i < options.frames; ++i)
 	{
-		double t = high > low ? (result.values[i] - low) / (high - low) : 0.5;
-		const Vector3d rgb = t < 0.5 ? glm::mix(blue, teal, 2 * t) : glm::mix(teal, yellow, 2 * t - 1);
-		const int pixel = slice.pixels[i];
-		const unsigned pos = 54 + (side - 1 - pixel / side) * stride + 3 * (pixel % side);
-		for (int k = 0; k < 3; ++k)
-			data[pos + k] = static_cast<unsigned char>(std::lround(rgb[2 - k]));
+		const double t = options.duration * (double(i) / (options.frames - 1));
+		frames.emplace_back(slice, result.frames[i], [&](const Vector3d& p) { return exact(p, t); }, t);
 	}
-	std::ofstream out(path, std::ios::binary);
-	out.write(reinterpret_cast<const char*>(data.data()), data.size());
-	out.close();
-	if (!out)
-		throw std::runtime_error("Cannot write " + path.string());
-}
-
-void SaveResults(const Config& c, const Slice& slice, const PDESolver::Result& result)
-{
-	const bool paired = c.options.method == PDESolver::WALK_ON_PROBES;
-	if (!c.out.parent_path().empty())
-		fs::create_directories(c.out.parent_path());
-	const auto csv = c.out.string() + ".csv", bmp = c.out.string() + ".bmp";
-	std::ofstream out(csv);
-	out << "col,row,x,y,z,exact,estimate,error" << (paired ? ",starts_only" : "") << '\n' << std::setprecision(17);
-	double sum = 0, baseline = 0;
-	for (size_t i = 0; i < slice.points.size(); ++i)
-	{
-		const auto& p = slice.points[i];
-		const double ref = GetExactValue(c.kind, p), error = result.values.at(i) - ref;
-		if (!std::isfinite(error))
-			throw std::runtime_error("Non-finite estimate");
-		sum += error * error;
-		out << slice.pixels[i] % c.size << ',' << slice.pixels[i] / c.size << ',' << p.x << ',' << p.y << ','
-		    << p.z << ',' << ref << ',' << result.values[i] << ',' << error;
-		if (paired)
-		{
-			const double e = result.startsOnly.at(i) - ref;
-			baseline += e * e;
-			out << ',' << result.startsOnly[i];
-		}
-		out << '\n';
-	}
-	out.close();
-	if (!out)
-		throw std::runtime_error("Cannot write " + csv);
-	if (paired)
-		std::cout << "Starts-only RMSE " << std::sqrt(baseline / slice.points.size()) << '\n';
-	std::cout << "RMSE " << std::sqrt(sum / slice.points.size()) << '\n';
-	SaveBitmap(bmp, c.size, slice, result);
-	std::cout << "Samples  " << fs::absolute(csv).string() << '\n'
-	          << "Image    " << fs::absolute(bmp).string() << '\n';
+	PDEImage::ShareScales(frames);
+	Present(c, interactive, frames);
 }
 
 // Load the boundary first so the interactive slice prompt can show this mesh's X range.
 bool RunSolver(Config& c, bool interactive)
 {
-	// Use the same identity transform and mesh loader as an untransformed
-	// renderer object. Only the PDE entry point requires a watertight mesh.
-	SceneObject boundary(Vector3f(0), Vector3f(0), 1.0f);
-	boundary.CreatePrimitivesFromMesh(c.mesh.string(), true);
-	const PDESolver solver(boundary);
-	const BVH& mesh = solver.GetBVH();
-	if (interactive && !AskSettings(c, mesh.GetBounds()))
+	Scene scene;
+	SceneObject* boundary = scene.CreateSceneObject(Vector3f(0), Vector3f(0), 1.0f);
+	boundary->CreatePrimitivesFromMesh(c.mesh.string(), true);
+	const PDESolver solver(*boundary);
+	const auto box = solver.GetBVH().GetBounds();
+	if (interactive && !AskSettings(c, box))
 		return false;
-	const Slice slice = MakeSlice(c, mesh, mesh.GetBounds());
-	const auto field = [kind = c.kind](const Vector3d& p) { return GetExactValue(kind, p); };
+	const double x = c.slice.value_or((double(box.min.x) + box.max.x) * 0.5);
+	if (c.kind == HEAT)
+	{
+		RunHeat(c, solver, solver.MakeSlice(c.heatSize, x), interactive);
+		return true;
+	}
+	const auto slice = solver.MakeSlice(c.size, x);
+	const auto problem = GetProblem(c, box);
 	std::cout << "CPU " << (c.options.method == PDESolver::WALK_ON_SPHERES ? "WoS" : "WoP") << " | "
 	          << slice.points.size() << " queries | " << c.options.walks << " walks per "
 	          << (c.options.method == PDESolver::WALK_ON_SPHERES ? "query" : "probe") << " | seed "
 	          << c.options.seed << std::endl;
 	const auto start = std::chrono::steady_clock::now();
-	const auto result = solver.Solve({field, GetSource(c.kind)}, slice.points, c.options);
+	const auto result = solver.Solve(problem, slice.points, c.options);
 	const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	std::cout << "Solve time " << seconds << " s | " << result.paths << " paths";
 	if (result.probes)
 		std::cout << " | " << result.probes << " probes | " << result.reused << " reused exits";
 	std::cout << '\n';
-	SaveResults(c, slice, result);
+	std::vector<PDEImage> frames;
+	frames.emplace_back(slice, result, problem.boundary);
+	Present(c, interactive, frames);
 	return true;
 }
 } // namespace
@@ -471,7 +616,22 @@ try
 		{
 			if (i + 1 == argc)
 				throw std::invalid_argument(std::string("Missing value for ") + argv[i]);
-			SetOption(c, argv[i], argv[i + 1]);
+			if (std::string(argv[i]) == "--case")
+				SetOption(c, argv[i], argv[i + 1]);
+		}
+		// Validate against the final case so the order of flags does not matter.
+		for (int i = 1; i < argc; i += 2)
+		{
+			const std::string key = argv[i];
+			if (key == "--case")
+				continue;
+			const bool heatOption = key == "--duration" || key == "--diffusivity" || key == "--frames";
+			if ((heatOption && c.kind != HEAT) ||
+			    (key == "--absorption" && c.kind != SCREENED) ||
+			    (key == "--drift" && c.kind != ADVECTION) ||
+			    (key == "--diffusion" && c.kind != ANISOTROPIC))
+				throw std::invalid_argument(key + " does not apply to " + problems[c.kind]);
+			SetOption(c, key, argv[i + 1]);
 		}
 		RunSolver(c, false);
 		return 0;

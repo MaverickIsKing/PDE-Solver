@@ -16,6 +16,8 @@ BVH::BVH(Scene* pScene, Spliter spliter) : mSpliter(spliter)
 		const std::vector<Primitive*>& primitives = pSceneObject->GetPrimitives();
 		mPrimitives.insert(mPrimitives.end(), primitives.begin(), primitives.end());
 	}
+	if (mPrimitives.empty())
+		throw std::invalid_argument("Cannot build a BVH without primitives");
 	mRoot = BuildNode(0, mPrimitives.size());
 }
 
