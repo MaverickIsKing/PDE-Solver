@@ -30,8 +30,11 @@ const char* const problems[] = {"1 Harmonic", "2 Poisson", "3 Constant", "4 Scre
 
 namespace fs = std::filesystem;
 
+const unsigned numThreads = std::max(1u, std::thread::hardware_concurrency());
+
 struct Config
 {
+	unsigned workers = numThreads;
 	fs::path meshDirectory, mesh, out = "field";
 	bool saveFiles = true; // Scripted runs keep their existing exports. Ask on each interactive run.
 	int size = 128;
@@ -122,6 +125,7 @@ For scripted runs:
   --walks N                   Paths per query (WoS) or probe (WoP). Steady 32, heat 128
   --epsilon E                 Boundary tolerance in OBJ units (0.0005)
   --seed N                    Unsigned 64-bit seed (1)
+  --threads N                 CPU threads, from 1 to the hardware thread count (default: all)
   --save yes|no               Save both files, final frame for heat (yes for scripted runs)
   --out PREFIX                Write PREFIX.csv and PREFIX.bmp (field)
 )";
@@ -225,6 +229,13 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 		if (walks < 1)
 			throw std::invalid_argument("Enter at least one walk.");
 		c.Sampling().walks = walks;
+	}
+	else if (key == "--threads")
+	{
+		const unsigned workers = ParseInteger<unsigned>(value);
+		if (!workers || workers > numThreads)
+			throw std::invalid_argument("Choose 1 to " + std::to_string(numThreads) + " CPU threads.");
+		c.workers = workers;
 	}
 	else if (key == "--seed")
 	{
@@ -453,6 +464,9 @@ bool AskSettings(Config& c, const AABB& box)
 	if (!Ask(c, "--seed", "Seed", sampling.seed,
 	         "Use a nonnegative integer. Keep the seed to repeat a run or change it for new paths."))
 		return false;
+	if (!Ask(c, "--threads", "CPU threads", c.workers,
+	         "Use 1 to run serially or up to " + std::to_string(numThreads) + " to run walks in parallel."))
+		return false;
 	// Saving is opt-in for each solve, even when reusing the last settings.
 	const auto save = AskYesNo(c.kind == HEAT ?
 	    "\nSave the final heat frame as BMP and CSV? Press Enter to skip saving." :
@@ -492,14 +506,8 @@ void Present(const Config& c, bool interactive, const std::vector<PDEImage>& fra
 #ifdef PDE_WITH_MINIFB
 	if (interactive)
 	{
-		std::string method = c.options.method == PDESolver::WALK_ON_PROBES ? "WoP" : "WoS";
-		if (c.kind == HEAT)
-		{
-			const bool probes = c.heat.sampling.method == PDESolver::WALK_ON_PROBES;
-			method = std::string(probes ? "3D WoP - " : "3D WoS - ") + std::to_string(c.heat.sampling.walks)
-			         + (probes ? " walks per probe" : " walks per point");
-		}
-		PDEImage::Show(std::string(problems[c.kind]) + " - " + method, frames);
+		const auto method = c.kind == HEAT ? c.heat.sampling.method : c.options.method;
+		PDEImage::Show(std::string(problems[c.kind]) + (method == PDESolver::WALK_ON_PROBES ? " WoP" : " WoS"), frames);
 	}
 #else
 	(void)interactive;
@@ -526,7 +534,7 @@ void RunHeat(const Config& c, const PDESolver& solver, const PDESlice& slice, bo
 	const double length = 0.5 * std::max({extent.x, extent.y, extent.z});
 	auto options = c.heat;
 	options.diffusivity *= length * length;
-	options.workers = std::max(1u, std::thread::hardware_concurrency());
+	options.workers = c.workers;
 
 	// The walk sees the Gaussian at t = 0 and on the mesh boundary.
 	// Evaluate the interior reference at positive times only after solving.
@@ -540,7 +548,8 @@ void RunHeat(const Config& c, const PDESolver& solver, const PDESlice& slice, bo
 	const bool probes = options.sampling.method == PDESolver::WALK_ON_PROBES;
 	std::cout << "CPU 3D heat " << (probes ? "WoP" : "WoS") << " | " << slice.points.size() << " queries | " << options.frames
 	          << " frames | t = 0 to " << options.duration << " | " << options.sampling.walks
-	          << (probes ? " walks per probe | seed " : " walks per query | seed ") << options.sampling.seed << std::endl;
+	          << (probes ? " walks per probe | seed " : " walks per query | seed ") << options.sampling.seed
+	          << " | CPU threads " << c.workers << std::endl;
 	const auto start = std::chrono::steady_clock::now();
 	const auto result = solver.SolveHeat(problem, slice, options);
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -580,9 +589,9 @@ bool RunSolver(Config& c, bool interactive)
 	std::cout << "CPU " << (c.options.method == PDESolver::WALK_ON_SPHERES ? "WoS" : "WoP") << " | "
 	          << slice.points.size() << " queries | " << c.options.walks << " walks per "
 	          << (c.options.method == PDESolver::WALK_ON_SPHERES ? "query" : "probe") << " | seed "
-	          << c.options.seed << std::endl;
+	          << c.options.seed << " | CPU threads " << c.workers << std::endl;
 	const auto start = std::chrono::steady_clock::now();
-	const auto result = solver.Solve(problem, slice.points, c.options);
+	const auto result = solver.Solve(problem, slice.points, c.options, c.workers);
 	const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	std::cout << "Solve time " << seconds << " s | " << result.paths << " paths";
 	if (result.probes)

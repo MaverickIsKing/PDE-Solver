@@ -22,7 +22,7 @@ private:
 	static uint32_t GetColor(double t, bool error);
 	std::vector<uint32_t> RenderField(View view) const;
 #ifdef PDE_WITH_MINIFB
-	std::vector<uint32_t> RenderComparison(double duration, bool playing) const;
+	std::vector<uint32_t> RenderComparison() const;
 #endif
 
 	const PDESlice& mSlice;

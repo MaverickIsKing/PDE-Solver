@@ -27,7 +27,7 @@ if(EXISTS "${work}/field.csv" OR EXISTS "${work}/field.bmp")
     message(FATAL_ERROR "Cancelled setup produced output")
 endif()
 
-string(REPEAT "\n" 8 defaults)
+string(REPEAT "\n" 9 defaults)
 run_session("${defaults}\n\n")
 if(NOT transcript MATCHES "RMSE .*mean absolute error .*max absolute error" OR NOT transcript MATCHES "No files saved"
    OR transcript MATCHES "Output prefix" OR EXISTS "${work}/field.csv" OR EXISTS "${work}/field.bmp")
@@ -42,19 +42,20 @@ if(NOT transcript MATCHES "CPU WoP .*32 walks per probe .*seed 1"
     message(FATAL_ERROR "Opt-in export failed\n${transcript}")
 endif()
 
-# Choose Cube, WoS and Poisson. Correct invalid size, X, walk count, epsilon
-# and seed entries, then run a constant case using the previous settings.
+# Choose Cube, WoS and Poisson. Retry invalid size, X, walk count,
+# epsilon, seed and thread count, then reuse the settings for a constant field.
 string(CONCAT first
     "2\n2\n2\n"                       # Mesh, problem and method
     "0\n16\n9\n0.25\n"                # Image size and slice position
     "0\n4\nnan\n0.001\n-1\n42\n"      # Walks, tolerance and seed
+    "0\n1\n"                           # Reject zero threads, then run serially
     "y\n\"cube test\"\n")
 string(CONCAT second
     "y\n\n3\n\n\nm\n"                # Another solve, constant case at midpoint
-    "\n\n\ny\n\n"                    # Reuse walks, tolerance and seed, save with same prefix
+    "\n\n\n\ny\n\n"                  # Reuse sampling and thread count, save with same prefix
     "\n\n\n")                        # Decline overwrite, accept new name and quit
 run_session("${first}${second}")
-if(NOT transcript MATCHES "CPU WoS .*4 walks per query .*seed 42"
+if(NOT transcript MATCHES "CPU WoS .*4 walks per query .*seed 42 .*CPU threads 1"
    OR NOT transcript MATCHES "RMSE 0 [|] mean absolute error 0 [|] max absolute error 0"
    OR NOT transcript MATCHES "Output already exists" OR NOT transcript MATCHES "Field range \\[1, 1\\]")
     message(FATAL_ERROR "Settings, retry or repeat failed\n${transcript}")
@@ -76,7 +77,7 @@ endif()
 # answer, then compare the menu result with a scripted run of the same case.
 function(check_problem number name option invalid answer expected)
     file(REMOVE "${work}/${name}.csv" "${work}/${name}.bmp")
-    run_session("2\n${number}\n1\n${invalid}\n${answer}\n12\n\n8\n\n\ny\n${name}\n\n")
+    run_session("2\n${number}\n1\n${invalid}\n${answer}\n12\n\n8\n\n\n1\ny\n${name}\n\n")
     execute_process(COMMAND "${SOLVER}" --mesh cube --case "${name}" "${option}" "${expected}"
         --size 12 --walks 8 --out scripted WORKING_DIRECTORY "${work}" RESULT_VARIABLE status)
     if(NOT status STREQUAL "0" OR NOT EXISTS "${work}/${name}.bmp")
@@ -96,8 +97,8 @@ check_problem(6 anisotropic --diffusion 0 2.5 2.5)
 # --method also works before --case. Compare the actual exported samples.
 function(check_heat choice name unit columns)
     file(REMOVE "${work}/heat.csv" "${work}/heat.bmp")
-    run_session("2\n7\n3\n${choice}\n0\n\n-1\n0.15\n1\n7\n4\n24\nm\n0\n16\n-1\n0.001\n-1\n42\ny\nheat\n\n")
-    if(NOT transcript MATCHES "CPU 3D heat ${name} .*7 frames .*16 walks per ${unit} .*seed 42"
+    run_session("2\n7\n3\n${choice}\n0\n\n-1\n0.15\n1\n7\n4\n24\nm\n0\n16\n-1\n0.001\n-1\n42\n1\ny\nheat\n\n")
+    if(NOT transcript MATCHES "CPU 3D heat ${name} .*7 frames .*16 walks per ${unit} .*seed 42 .*CPU threads 1"
        OR NOT transcript MATCHES "Final time 0.15" OR NOT transcript MATCHES "paths shared across frames"
        OR NOT transcript MATCHES "Method \\[2 WoS\\]" OR NOT EXISTS "${work}/heat.bmp")
         message(FATAL_ERROR "Heat setup or final export failed\n${transcript}")
@@ -124,7 +125,7 @@ check_heat(2 WoS query "estimate,error,time")
 
 # Keep all Monte Carlo defaults and decline saving. Use a small image to
 # keep the guided test fast even on Debug builds.
-run_session("2\n7\n\n\n\n\n12\n\n\n\n\n\n\n")
+run_session("2\n7\n\n\n\n\n12\n\n\n\n\n\n\n\n")
 if(NOT transcript MATCHES "CPU 3D heat WoS .*61 frames .*128 walks per query .*seed 1"
    OR NOT transcript MATCHES "No files saved")
     message(FATAL_ERROR "Heat defaults failed\n${transcript}")

@@ -109,7 +109,7 @@ For nonzero screening the prefix stores the log of the product of step weights. 
 
 ### Comparing to the exact solution
 
-For every interior sample, let $e_i=\widehat u_i-u_i$. The preview reports $\sqrt{\sum_i e_i^2/N}$, $\sum_i |e_i|/N$ and $\max_i |e_i|$. The field panels share one range over both sets of values. The error panel maps zero to dark blue and the largest absolute error to yellow. Pixels outside the domain are excluded from every metric.
+For each interior sample, let $e_i=\widehat u_i-u_i$. The MiniFB title reports the current RMSE $\sqrt{\sum_i e_i^2/N}$. The terminal also reports the final mean absolute error $\sum_i |e_i|/N$ and maximum absolute error $\max_i |e_i|$. The estimate and reference share a blue–teal–yellow scale. The error image maps zero to dark blue, half the maximum to red and the largest absolute error to gold. Heat playback keeps these ranges fixed across all frames. Black pixels outside the domain are excluded from every metric.
 
 ## Time-dependent heat equation
 
@@ -197,6 +197,12 @@ The [cube tests](../tests/TestSolver.cpp) compare a ray hit with a closest-point
 ### From the equations to the code
 
 [PDESampler::SampleExit](../source/PDESampler.h) draws an exit direction from the Poisson kernel. In [PDESolver.cpp](../source/PDESolver.cpp), `TraceWalk` records the accumulated source at each exit, `Solve` subtracts that prefix from the final payoff, and `Reconstruct` blends the nearby probe estimates. The ordinary sphere walk uses the same `TraceWalk` with no probe grid.
+
+### CPU threads
+
+[PDEThreads::Run](../source/PDEThreads.h) follows the loop in MaverickRenderer’s `RunRenderThread`. Each thread calls `fetch_add(1)` on a shared index until no work remains. In WoS the index identifies a query, just as it identifies a pixel in the renderer. One thread traces all walks for that query and writes its result. The threads share a read-only BVH and join before the next phase.
+
+WoP paths can contribute to several probes. Workers trace a batch of paths into separate slots. The steady solver adds their contributions to the probe moments in launch order, then distributes the reconstruction across queries. The heat solver groups the paths by probe and lets each query accumulate its own temperatures. Assigning seeds before dispatch and combining contributions in a fixed order makes the result independent of thread scheduling.
 
 ## A first research experiment
 

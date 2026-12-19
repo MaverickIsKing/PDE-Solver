@@ -1,4 +1,5 @@
 #include "HeatWalk.h"
+#include "PDEThreads.h"
 #include "PDESampler.h"
 #include <limits>
 #include <optional>
@@ -224,7 +225,7 @@ void HeatWalk::SolveProbes(const BVH& mesh, const Problem& problem, const Option
 		std::vector<uint64_t> seeds(count);
 		for (auto& seed : seeds)
 			seed = seeder.NextSeed();
-		ParallelFor(count, options.workers, [&](size_t i) {
+		PDEThreads::Run(count, options.workers, [&](size_t i) {
 			PDESampler rng(seeds[i]);
 			TracePath(grid, (first + i) % probes.size(), mesh, options, rng, paths[i]);
 		});
@@ -241,7 +242,7 @@ void HeatWalk::SolveProbes(const BVH& mesh, const Problem& problem, const Option
 			}
 		}
 
-		ParallelFor(interior.size(), options.workers, [&](size_t i) {
+		PDEThreads::Run(interior.size(), options.workers, [&](size_t i) {
 			auto& sum = sums[i];
 			const size_t q = interior[i].id;
 			const Probe& probe = probes[sum.probe];

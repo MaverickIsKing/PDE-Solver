@@ -1,4 +1,5 @@
 #include "HeatWalk.h"
+#include "PDEThreads.h"
 #include "PDESampler.h"
 #include <stdexcept>
 
@@ -190,7 +191,7 @@ PDESolver::HeatResult PDESolver::SolveHeat(const HeatProblem& problem, const std
 	std::vector<uint64_t> seeds(points.size()), steps(interior.size());
 	for (auto& seed : seeds)
 		seed = seeder.NextSeed();
-	HeatWalk::ParallelFor(interior.size(), options.workers, [&](size_t i) {
+	PDEThreads::Run(interior.size(), options.workers, [&](size_t i) {
 		const auto& q = interior[i];
 		PDESampler rng(seeds[q.id]);
 		std::vector<double> totals(options.frames);

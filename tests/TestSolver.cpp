@@ -2,11 +2,13 @@
 #include "PDEKernel.h"
 #include "PDESampler.h"
 
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -173,6 +175,52 @@ void TestFields(const PDESolver& solver, PDESolver::Options options)
 	}
 }
 
+void TestWorkers(const PDESolver& solver, PDESolver::Options options)
+{
+	// Enough launches for multiple batches and a partial last batch.
+	const auto slice = solver.MakeSlice(14, 0);
+	options.walks = 131;
+	options.seed = 2026;
+	const auto caller = std::this_thread::get_id();
+	std::atomic<bool> sawWorker{false};
+	const PDESolver::Problem problem{[&](const Vector3d& p) {
+		if (std::this_thread::get_id() != caller)
+			sawWorker.store(true, std::memory_order_relaxed);
+		return p.x + 0.25 * p.y * p.z;
+	}, 1.0};
+
+	const auto serial = solver.Solve(problem, slice.points, options, 1);
+	Check(serial.paths > 8192 && !sawWorker, "Expected a serial multi-batch solve");
+	const auto parallel = solver.Solve(problem, slice.points, options, 3);
+	Check(sawWorker, "No worker thread evaluated the boundary");
+	Check(serial.values == parallel.values && serial.startsOnly == parallel.startsOnly,
+	      "Worker count changed the steady field");
+	Check(serial.probes == parallel.probes && serial.paths == parallel.paths && serial.reused == parallel.reused,
+	      "Worker count changed steady walk statistics");
+
+	// Exceptions in a worker must reach the caller after all workers join.
+	const PDESolver::Problem failing{[](const Vector3d&) -> double { throw std::domain_error("boundary"); }};
+	try
+	{
+		solver.Solve(failing, slice.points, options, 3);
+		throw std::runtime_error("Missing boundary exception");
+	}
+	catch (const std::domain_error& error)
+	{
+		Check(std::string(error.what()) == "boundary", "Wrong worker exception");
+	}
+
+	try
+	{
+		solver.Solve(problem, {{0, 0, 0}}, options, 0);
+	}
+	catch (const std::invalid_argument&)
+	{
+		return;
+	}
+	throw std::runtime_error("Zero workers were accepted");
+}
+
 void TestCoefficients(const PDESolver& solver, PDESolver::Options options)
 {
 	const std::vector<Vector3d> points{{0, 0, 0}, {0.2, -0.1, 0.1}, {0.72, 0.1, 0}, {-0.68, 0, 0.1}};
@@ -259,6 +307,7 @@ try
 		options.method = method;
 		TestBoundary(solver, options);
 		TestFields(solver, options);
+		TestWorkers(solver, options);
 		TestCoefficients(solver, options);
 	}
 	std::cout << "Cube geometry, sampling, WoS and WoP tests passed.\n";

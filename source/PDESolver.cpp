@@ -2,6 +2,7 @@
 #include "PDEKernel.h"
 #include "PDEProbes.h"
 #include "PDESampler.h"
+#include "PDEThreads.h"
 #include <stdexcept>
 
 namespace
@@ -163,11 +164,11 @@ std::vector<Query> ClassifyQueries(const BVH& mesh, const Problem& problem, cons
 // Each probe stores only boundary moments. Add the exact constant-source
 // term at the query before blending the overlapping probe estimates.
 void Reconstruct(const ProbeGrid& grid, const Equation& eq, const std::vector<Vector3d>& points,
-                 const std::vector<Query>& interior, Result& result)
+                 const std::vector<Query>& interior, Result& result, unsigned workers)
 {
 	result.probes = grid.GetProbes().size();
-	for (const auto& q : interior)
-	{
+	PDEThreads::Run(interior.size(), workers, [&](size_t index) {
+		const auto& q = interior[index];
 		double weight = 0, starts = 0, all = 0;
 		for (size_t i : grid.GetCandidates(points[q.id]))
 		{
@@ -198,7 +199,7 @@ void Reconstruct(const ProbeGrid& grid, const Equation& eq, const std::vector<Ve
 			throw std::logic_error("Probe coverage failure");
 		result.startsOnly[q.id] = starts / weight;
 		result.values[q.id] = all / weight;
-	}
+	});
 }
 
 constexpr int MAX_STEPS = 10000;
@@ -255,24 +256,32 @@ Walk TraceWalk(Vector3d p, const BVH& mesh, const Problem& problem, const Equati
 } // namespace
 
 PDESolver::Result PDESolver::Solve(const Problem& problem, const std::vector<Vector3d>& points,
-                                   const Options& options) const
+                                   const Options& options, unsigned workers) const
 {
+	if (!workers)
+		throw std::invalid_argument("Use at least one CPU worker.");
 	Result result;
 	const Equation eq(problem);
 	auto interior = ClassifyQueries(mBVH, problem, points, options, result);
 
-	PDESampler rng(options.seed);
-	std::vector<Deposit> path;
+	// Assign random streams in input order so the scheduling of pixels and
+	// paths cannot affect the solution.
+	PDESampler seeder(options.seed);
 	if (options.method == PDESolver::WALK_ON_SPHERES)
 	{
-		for (const auto& q : interior)
-		{
+		std::vector<uint64_t> seeds(interior.size());
+		for (auto& seed : seeds)
+			seed = seeder.NextSeed();
+		PDEThreads::Run(interior.size(), workers, [&](size_t index) {
+			const auto& q = interior[index];
+			PDESampler rng(seeds[index]);
+			std::vector<Deposit> path;
 			double total = 0;
 			for (int i = 0; i < options.walks; ++i)
 				total += TraceWalk(points[q.id], mBVH, problem, eq, options.epsilon, rng, nullptr, path).Payoff(eq);
 			result.values[q.id] = total / options.walks;
-			result.paths += options.walks;
-		}
+		});
+		result.paths = uint64_t(interior.size()) * options.walks;
 		return result;
 	}
 
@@ -286,22 +295,46 @@ PDESolver::Result PDESolver::Solve(const Problem& problem, const std::vector<Vec
 		return Probe{p, radius, axes, eq.tilt * axes, eq.screening * radius * radius};
 	});
 
-	for (auto& b : grid.GetProbes())
+	// A single path can contribute to several probes. Trace it into a private
+	// slot, then update the shared moments in launch order after all threads
+	// finish the batch. This bounds storage even for large walk budgets.
+	struct Launch
 	{
-		for (int j = 0; j < options.walks; ++j)
+		uint64_t seed;
+		Vector3d direction;
+		Walk walk;
+		std::vector<Deposit> path;
+	};
+	constexpr size_t BATCH = 8192;
+	auto& probes = grid.GetProbes();
+	result.paths = uint64_t(probes.size()) * options.walks;
+	std::vector<Launch> launches(std::min<uint64_t>(BATCH, result.paths));
+	for (uint64_t first = 0; first < result.paths; first += BATCH)
+	{
+		const size_t count = std::min<uint64_t>(BATCH, result.paths - first);
+		for (size_t i = 0; i < count; ++i)
+			launches[i].seed = seeder.NextSeed();
+		PDEThreads::Run(count, workers, [&](size_t i) {
+			auto& launch = launches[i];
+			const auto& b = probes[(first + i) / options.walks];
+			PDESampler rng(launch.seed);
+			launch.direction = rng.UniformSampleSphere();
+			launch.walk = TraceWalk(b.center + b.axes * launch.direction, mBVH, problem, eq,
+			                        options.epsilon, rng, &grid, launch.path);
+		});
+
+		for (size_t i = 0; i < count; ++i)
 		{
-			// Starting on the probe surface gives the launch sample unit weight.
-			const Vector3d n = rng.UniformSampleSphere();
-			const Walk walk = TraceWalk(b.center + b.axes * n, mBVH, problem, eq, options.epsilon, rng, &grid, path);
-			b.Add(n, 1, walk.Payoff(eq), true);
-			++result.paths;
-			for (const auto& d : path)
-				grid.GetProbes()[d.id].Add(d.direction, d.invPdf, walk.Payoff(eq, d.prefix), false);
-			result.reused += path.size();
+			const auto& launch = launches[i];
+			auto& b = probes[(first + i) / options.walks];
+			b.Add(launch.direction, 1, launch.walk.Payoff(eq), true);
+			for (const auto& d : launch.path)
+				probes[d.id].Add(d.direction, d.invPdf, launch.walk.Payoff(eq, d.prefix), false);
+			result.reused += launch.path.size();
 		}
 	}
 
-	Reconstruct(grid, eq, points, interior, result);
+	Reconstruct(grid, eq, points, interior, result, workers);
 	return result;
 }
 

@@ -22,7 +22,7 @@ target_include_directories(Geometry PUBLIC source glm)
 find_package(Threads REQUIRED)
 add_library(Walks
     source/PDESolver.cpp source/PDESolver.h source/PDEProbes.h source/PDESampler.h source/PDEKernel.h
-    source/HeatSolver.cpp source/HeatWalk.h source/HeatProbes.cpp)
+    source/PDEThreads.h source/HeatSolver.cpp source/HeatWalk.h source/HeatProbes.cpp)
 target_link_libraries(Walks PUBLIC Geometry Threads::Threads)
 add_executable(PDESolver source/PDEMain.cpp source/PDEImage.cpp source/PDEImage.h)
 target_link_libraries(PDESolver PRIVATE Walks)
@@ -64,9 +64,10 @@ if(BUILD_TESTING)
     set_tests_properties(invalid_heat_duration invalid_heat_method invalid_heat_walks PROPERTIES WILL_FAIL TRUE)
     add_test(NAME spot_smoke COMMAND PDESolver --size 36 --walks 12 --out smoke)
     add_test(NAME poisson_spheres COMMAND PDESolver --case poisson --method wos --size 24 --walks 8 --out poisson)
+    add_test(NAME invalid_threads COMMAND PDESolver --threads 0 --save no)
     add_test(NAME invalid_walks COMMAND PDESolver --walks 0)
     add_test(NAME open_mesh COMMAND PDESolver --mesh "${CMAKE_CURRENT_SOURCE_DIR}/tests/open.obj")
-    set_tests_properties(invalid_walks open_mesh PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(invalid_threads invalid_walks open_mesh PROPERTIES WILL_FAIL TRUE)
     add_test(NAME interactive_setup COMMAND ${CMAKE_COMMAND}
         "-DSOLVER=$<TARGET_FILE:PDESolver>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/TestInteractive.cmake")
 

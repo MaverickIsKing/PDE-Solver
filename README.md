@@ -13,7 +13,7 @@
 1. Open the `PDE-Solver` folder containing `CMakeLists.txt`. With Visual Studio 2026 and CMake 4.2 or newer, select the `vs2026` configure preset and the `vs2026-release` build preset. You can also configure with your installed C++17 toolchain.
 2. Build the project and select **PDESolver** as the launch target. Run it in a terminal that accepts keyboard input. Leave the launch arguments empty.
 3. Press **Enter** through the prompts to preview the harmonic field on Spot without saving files. To reproduce the animation above, choose **7** at the problem prompt, **1** at the method prompt and accept the remaining defaults.
-4. Press **1**, **2** or **3** in MiniFB to enlarge a panel, **0** to compare and **Esc** to return to the terminal. Press **Y** to set up another solve or **Enter** to finish.
+4. Press **1**, **2** or **3** in MiniFB to view one field, **0** to compare and **Esc** to return to the terminal. Press **Y** to set up another solve or **Enter** to finish.
 
 The program uses [PDEMain.cpp](source/PDEMain.cpp) as its entry point. Run the test suite through CTest.
 
@@ -68,18 +68,18 @@ The initial hot spot is a Gaussian centered at the slice sample farthest from th
 
 On Spot at 80 × 80 with 61 frames and seed 1, WoP used 393 probes for 2,314 points. Reusing 26,008 intermediate exits reduced final RMSE from 0.01031 to 0.00773. WoS reached 0.00779. Both used the default walk count. In this run on Apple Silicon, WoP took about 1.9 seconds and WoS took 0.9 seconds. WoP launched fewer paths, but sampling the travel time to each shared exit added work. Results depend on the mesh, settings and seed.
 
-MiniFB plays the computed frames and holds the final one. The temperature and error scales stay fixed during playback. Simulation time appears below the color legends. Pausing, stepping and switching views all use the same computed snapshots.
+MiniFB plays the computed frames and holds the final one. The window title shows the simulation time and current RMSE. The temperature and error scales stay fixed throughout playback.
 
 | Key | Action |
 | --- | --- |
 | **Space** | Pause or resume. At the end, start again. |
 | **Left / Right** | Pause and step one frame backward or forward. |
 | **R** | Replay from time zero. |
-| **1 / 2 / 3** | Enlarge the numerical field, exact solution or absolute error. |
+| **1 / 2 / 3** | Show only the estimate, exact solution or absolute error. |
 | **0** | Return to the comparison. |
 | **Esc** | Close the window and return to the terminal. |
 
-Interactive saving defaults to **No**. Choose **Y** to save the **final** heat frame as a BMP and a CSV with a `time` column. WoP also saves `starts_only`. For unattended runs, use `--case heat --method wop` or `--case heat --method wos`. Both accept `--walks`, `--epsilon`, `--seed`, `--diffusivity`, `--duration`, `--frames`, `--size` and `--slice`.
+Interactive saving defaults to **No**. Choose **Y** to save the **final** heat frame as a BMP and a CSV with a `time` column. WoP also saves `starts_only`. For unattended runs, use `--case heat --method wop` or `--case heat --method wos`. Both accept `--walks`, `--epsilon`, `--seed`, `--threads`, `--diffusivity`, `--duration`, `--frames`, `--size` and `--slice`.
 
 ## Solve a field interactively
 
@@ -107,6 +107,7 @@ Each example supplies boundary values from a known solution so you can measure t
 | Walks | 32 steady, 128 heat | Paths per probe for WoP or per interior point for WoS. Increasing this usually reduces noise. |
 | Boundary tolerance | 0.0005 | Stop within this positive distance of the surface in mesh units. Smaller values typically require more steps. |
 | Seed | 1 | Use the same nonnegative integer to reproduce a run or change it to sample new paths. |
+| CPU threads | All available | Choose a count in the displayed range. Use `1` to run on one thread. The setting applies to steady and heat solves. |
 | Save BMP and CSV | No | **Enter** skips all file output. **Y** asks for an output prefix. This choice resets to No for each solve. |
 | Output prefix, if saving | `field` | For example, `results/spot` produces `results/spot.bmp` and `results/spot.csv` under the working directory shown at startup. |
 
@@ -116,28 +117,36 @@ After closing the preview, press **Y** to reuse your numerical settings or **Ent
 
 Command-line runs skip the window and save by default. Use `--save no` for statistics only. The additional steady case names are `screened`, `advection` and `anisotropic`, with options `--absorption`, `--drift` and `--diffusion` respectively. See `PDESolver --help` for all options. Redirecting input into the guided setup also skips the window and keeps the interactive save prompt.
 
+### CPU threads
+
+Both WoS and WoP use the renderer’s [worker loop](source/PDEThreads.h) for all seven problems. Each CPU thread claims the next query or path from a shared counter. Press **Enter** at the CPU threads prompt to accept the displayed count. For scripts, `--threads 1` runs serially and omitting the flag uses all available hardware threads.
+
+With the same build, inputs and seed, changing the thread count gives the same field. Steady walks now assign a random stream to each query or probe launch, so their samples differ from earlier versions. [How the workers share paths](docs/Method.md#cpu-threads)
+
 ### Read the results
 
 ![Screened Poisson in the MiniFB comparison window](docs/solver-preview.png)
 
-MiniFB and the terminal report the final **root mean square error (RMSE)**, mean absolute error and largest absolute error over the interior samples. The final comparison uses the estimate with reused exits for WoP. Black exterior pixels contribute nothing to the statistics.
+From left to right, MiniFB shows the **estimate**, **exact solution** and **absolute error**. The first two share a blue–teal–yellow scale. The error scale runs from dark blue at zero through red to gold at the largest absolute error in the comparison. Black marks points outside the mesh. Press **1**, **2** or **3** for one field and **0** for all three.
 
-The estimate (**1**) and exact solution (**2**) share a blue–teal–yellow scale. Absolute error (**3**) has its own scale from zero to the largest error on this slice. For heat, the legends cover the entire animation and the error statistics update at each frame. Check the legend before comparing error colors across runs. Press **0** for all three panels.
+The title shows the method and **root mean square error (RMSE)**. The terminal also reports the final mean and maximum absolute errors. Only interior samples count toward these statistics. WoP displays the estimate with reused exits.
 
-The optional BMP uses the estimate range for steady cases and the playback range for heat. The CSV columns `exact`, `estimate` and `error` give the reference, final value and signed difference at each point. For WoP, `starts_only` uses only the launch sample from each path.
+The optional color BMP uses the estimate range for steady cases and the playback range for heat. The CSV columns `exact`, `estimate` and `error` give the reference, final value and signed difference at each point. For WoP, `starts_only` uses only the launch sample from each path.
 
 ### Effect of reusing exits
 
 ![Exact field on Spot and absolute error from the same paths with and without intermediate exits](docs/spot-comparison.png)
 
-The first-run defaults use 5,928 interior queries, 644 probes and 20,608 paths on the untransformed Spot mesh. At seed 1, reusing 28,147 intermediate exits reduced root mean square error (RMSE) from 0.010438 to 0.005165. The two error panels use the same scale. Reused exits are correlated with the paths that produced them.
+This figure shows the **exact field**, **absolute error from launches alone** and **absolute error with reuse**. The two error images share a scale from 0 to 0.03453.
+
+The default harmonic solve on Spot uses 5,928 queries, 644 probes and 20,608 paths. At seed 1, reusing 27,497 intermediate exits reduced RMSE from 0.011537 to 0.005204. Reused exits are correlated with the paths that produced them.
 
 These are the mean errors across [16 paired seeds per problem](docs/spot-errors.csv) on Apple Silicon, using float mesh vertices and double-precision walks.
 
 | Problem | Starts only | With reuse |
 | --- | ---: | ---: |
-| Harmonic | 0.00965 | 0.00546 |
-| Poisson | 0.01080 | 0.00620 |
+| Harmonic | 0.01015 | 0.00558 |
+| Poisson | 0.01125 | 0.00647 |
 
 Both estimates use WoP. To compare WoP and WoS, match total path count or elapsed time because the walk count has a different meaning for each method.
 
@@ -178,7 +187,7 @@ int main()
 
 Keep the scene alive while the solver uses its triangles. Pass `true` when loading a PDE mesh to check that two faces share each edge. The loader does not detect self-intersections.
 
-`SolveHeat` accepts a slice or arbitrary interior points. In the C++ API `HeatOptions::diffusivity` is in world length squared per time unit. Set the walk count, seed and tolerance through `HeatOptions::sampling`. The API defaults to one worker. Set `HeatOptions::workers` higher for thread-safe callbacks. The interactive example uses the available CPU threads.
+`SolveHeat` accepts a slice or arbitrary interior points. In the C++ API `HeatOptions::diffusivity` is in world length squared per time unit. Set the walk count, seed and tolerance through `HeatOptions::sampling`. Both C++ entry points default to one worker. For thread-safe boundary and initial functions, use `solver.Solve(problem, points, options, workers)` for steady problems or set `HeatOptions::workers` for heat.
 
 `PDESolver::Problem` accepts a positive diagonal `diffusion` vector, nonnegative `absorption`, a `drift` vector and a scalar `source` in world coordinates. These coefficients are constant. Nonzero drift requires a zero source. All cases use Dirichlet boundary values.
 
@@ -190,7 +199,8 @@ Keep the scene alive while the solver uses its triangles. Pass `true` when loadi
 | [BVH.cpp](source/BVH.cpp) | Use one hierarchy for `RayIntersect`, `Contains` and `ClosestPoint`. |
 | [PDEProbes.h](source/PDEProbes.h) | Place probes and find nearby probes for both steady and heat walks. |
 | [PDESolver.cpp](source/PDESolver.cpp) | Classify queries, trace steady walks, accumulate moments and reconstruct the field. |
-| [HeatSolver.cpp](source/HeatSolver.cpp), [HeatWalk.h](source/HeatWalk.h) | Sample exit times and initial positions, trace WoS paths across frames and distribute work among CPU threads. |
+| [PDEThreads.h](source/PDEThreads.h) | Distribute queries or paths across CPU threads with one atomic counter and join the workers. |
+| [HeatSolver.cpp](source/HeatSolver.cpp), [HeatWalk.h](source/HeatWalk.h) | Sample exit times and initial positions and trace WoS paths across frames. |
 | [HeatProbes.cpp](source/HeatProbes.cpp) | Connect points to shared exits, track travel times and reuse the remaining paths. |
 | [PDESampler.h](source/PDESampler.h) | Sample centered and off-center sphere exits reproducibly. |
 | [PDEKernel.h](source/PDEKernel.h) | Compute screened exit weights and the radial factors for probe reconstruction. |

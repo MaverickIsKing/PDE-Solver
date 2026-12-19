@@ -82,7 +82,9 @@ public:
 	explicit PDESolver(const SceneObject& boundary) : mBVH(boundary) {}
 	const BVH& GetBVH() const { return mBVH; }
 	PDESlice MakeSlice(int size, double x) const;
-	Result Solve(const Problem& problem, const std::vector<Vector3d>& points, const Options& options) const;
+	// Multiple workers may call the boundary function concurrently.
+	Result Solve(const Problem& problem, const std::vector<Vector3d>& points, const Options& options,
+	             unsigned workers = 1) const;
 	HeatResult SolveHeat(const HeatProblem& problem, const std::vector<Vector3d>& points, const HeatOptions& options) const;
 	HeatResult SolveHeat(const HeatProblem& problem, const PDESlice& slice, const HeatOptions& options) const
 	{
