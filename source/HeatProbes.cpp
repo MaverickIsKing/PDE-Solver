@@ -32,20 +32,9 @@ namespace
 using Options = PDESolver::HeatOptions;
 using Problem = PDESolver::HeatProblem;
 
-struct Probe
-{
-	Vector3d center;
-	double radius;
-	Vector3d GetLocalPosition(const Vector3d& p) const { return (p - center) / radius; }
-	Vector3d World(const Vector3d& a) const { return center + radius * a; }
-};
+using Probe = PDEProbes::Sphere;
 using Grid = PDEProbes::Grid<Probe>;
-
-double PoissonDensity(const Vector3d& a, const Vector3d& n)
-{
-	const double d = glm::length(n - a);
-	return (1 - glm::dot(a, a)) / (d * d * d);
-}
+using PDEProbes::PoissonDensity;
 
 // A regular step stores world coordinates and a uniform direction. A
 // conditioned step stores unit-probe coordinates and its target exit n.

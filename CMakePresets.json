@@ -2,24 +2,46 @@
   "version": 3,
   "configurePresets": [
     {
-      "name": "vs2026",
-      "displayName": "Visual Studio 2026 · x64",
-      "description": "Build PDESolver, MiniFB playback and CPU tests with MSVC.",
+      "name": "windows-x64",
+      "hidden": true,
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
         "rhs": "Windows"
       },
-      "generator": "Visual Studio 18 2026",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/build/vs2026",
+      "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
         "BUILD_PDE_PREVIEW": "ON",
         "BUILD_TESTING": "ON"
       }
+    },
+    {
+      "name": "vs2022",
+      "inherits": "windows-x64",
+      "displayName": "Visual Studio 2022 · x64",
+      "description": "Build the CPU solver, Gaussian renderer, MiniFB preview and tests with MSVC.",
+      "generator": "Visual Studio 17 2022"
+    },
+    {
+      "name": "vs2026",
+      "inherits": "windows-x64",
+      "displayName": "Visual Studio 2026 · x64",
+      "description": "Build the CPU solver, Gaussian renderer, MiniFB preview and tests with MSVC.",
+      "generator": "Visual Studio 18 2026"
     }
   ],
   "buildPresets": [
+    {
+      "name": "vs2022-release",
+      "configurePreset": "vs2022",
+      "configuration": "Release"
+    },
+    {
+      "name": "vs2022-debug",
+      "configurePreset": "vs2022",
+      "configuration": "Debug"
+    },
     {
       "name": "vs2026-release",
       "configurePreset": "vs2026",
@@ -32,6 +54,14 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "vs2022-release",
+      "configurePreset": "vs2022",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "vs2026-release",
       "configurePreset": "vs2026",

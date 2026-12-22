@@ -9,9 +9,10 @@ CMakeUserPresets.json
 !/scenes/mesh/**/*.obj
 !/tests/**/*.obj
 
-# Local PDE runs write one CSV and one BMP per chosen output prefix.
+# Local solve exports, including recolored splats.
 /*.csv
 /*.bmp
+/*.ply
 .DS_Store
 Thumbs.db
 *.user

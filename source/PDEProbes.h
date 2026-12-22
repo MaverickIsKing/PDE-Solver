@@ -2,7 +2,7 @@
 #include "Common.h"
 #include <vector>
 
-// Both steady and heat walks use this placement and lookup. The caller
+// Steady, variable-coefficient and heat walks share placement and lookup. The caller
 // supplies the per-probe data needed by its own reconstruction.
 namespace PDEProbes
 {
@@ -11,6 +11,20 @@ struct Query
 	size_t id;
 	double distance;
 };
+
+struct Sphere
+{
+	Vector3d center;
+	double radius;
+	Vector3d GetLocalPosition(const Vector3d& p) const { return (p - center) / radius; }
+	Vector3d World(const Vector3d& a) const { return center + radius * a; }
+};
+
+inline double PoissonDensity(const Vector3d& a, const Vector3d& n)
+{
+	const double d = glm::length(n - a);
+	return (1 - glm::dot(a, a)) / (d * d * d);
+}
 
 // Bin probe projections in the yz plane for the slice. Each bin stores
 // a superset of candidates. The final containment test always uses xyz.

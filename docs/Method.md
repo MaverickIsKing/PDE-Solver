@@ -1,6 +1,6 @@
 # Steady and time-dependent PDEs on triangle meshes
 
-Consider a bounded three-dimensional domain with a closed triangular boundary and prescribed boundary values $u=g$. We start with $-\Delta u=f$ for a scalar constant $f$. The [additional equations](#additional-equations) extend these walks to absorption, drift and direction-dependent diffusion. The [heat equation](#time-dependent-heat-equation) adds a random travel time to each sphere jump in the same domain. All cases display a YZ slice through the volume.
+Consider a bounded three-dimensional domain with a closed triangular boundary and prescribed boundary values $u=g$. We start with $-\Delta u=f$ for a scalar constant $f$. The [additional equations](#additional-equations) extend these walks to absorption, drift and direction-dependent diffusion. The [heat equation](#time-dependent-heat-equation) adds a random travel time to each sphere jump in the same domain. Cases 1–7 display a YZ slice through the volume. The [Gaussian splatting guide](Gaussian.md) covers cases 8–10, including variable coefficients, heat on a graph and RGB restoration.
 
 ## Walk on Spheres
 
@@ -219,4 +219,4 @@ Next try a proposal $q=(1-\alpha)P_a+\alpha q_{\rm guide}$ with $0\le\alpha<1$. 
 
 ## Geometry and mesh credits
 
-The scene objects, ray queries, BVH and [meshes](../scenes/mesh) come from [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer), which credits the [FortuneRenderer course implementation](https://github.com/woyaofacai/FortuneRenderer).
+The scene objects, ray queries, BVH and original sample meshes come from [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer), which credits the [FortuneRenderer course implementation](https://github.com/woyaofacai/FortuneRenderer). Keenan Crane released [Spot and Blub](Gaussian.md#model-and-display-credits) and their UV textures into the public domain.

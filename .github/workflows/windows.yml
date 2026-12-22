@@ -5,11 +5,14 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    strategy:
+      matrix:
+        preview: ["ON", "OFF"]
     steps:
       - uses: actions/checkout@v4
       - name: Configure with the installed Visual Studio generator
-        run: cmake -S . -B build/ci -A x64 -DBUILD_PDE_PREVIEW=ON
-      - name: Build PDESolver with MiniFB and tests
+        run: cmake -S . -B build/ci -A x64 -DBUILD_PDE_PREVIEW=${{ matrix.preview }}
+      - name: Build PDESolver and its tests
         run: cmake --build build/ci --config Release --parallel
-      - name: Check shared geometry, steady fields and transient heat
+      - name: Check geometry, solvers, Gaussian rendering and display controls
         run: ctest --test-dir build/ci -C Release --output-on-failure

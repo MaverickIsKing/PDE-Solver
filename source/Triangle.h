@@ -9,6 +9,14 @@ public:
 
 	virtual void Sample(Vector3f& p, Vector3f& normal, float& pdf) const override;
 
+	// Interpolate an oriented surface sample for the Gaussian scene.
+	void SampleSurface(const Vector3f& barycentric, Vector3f& p, Vector3f& normal) const;
+
+	Vector2f GetTexCoord(const Vector3f& b) const
+	{
+		return b.x * mTexCoords[0] + b.y * mTexCoords[1] + b.z * mTexCoords[2];
+	}
+
 	virtual AABB GetBounds() const override;
 	virtual Vector3f GetCenter() const override;
 

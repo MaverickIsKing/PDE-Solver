@@ -120,7 +120,8 @@ void SceneObject::CreatePrimitivesFromMesh(const std::string& meshFilePath, bool
 		for (std::size_t f = 0; f < shapes[s].mesh.num_face_vertices.size(); ++f)
 		{
 			std::size_t fv = std::size_t(shapes[s].mesh.num_face_vertices[f]);
-			assert(fv == 3);
+			if (fv != 3 || index_offset + fv > shapes[s].mesh.indices.size())
+				throw std::runtime_error("Invalid triangulated OBJ face.");
 
 			Vector3f positions[3] = {};
 			Vector3f normals[3] = {Vector3f(0), Vector3f(0), Vector3f(0)};
@@ -130,6 +131,10 @@ void SceneObject::CreatePrimitivesFromMesh(const std::string& meshFilePath, bool
 			{
 				// vertices (triangles)
 				tinyobj::index_t idx = shapes[s].mesh.indices[index_offset + v];
+				if (idx.vertex_index < 0 || size_t(idx.vertex_index) >= attrib.vertices.size() / 3 ||
+				    (!requireClosed && idx.normal_index >= 0 && size_t(idx.normal_index) >= attrib.normals.size() / 3) ||
+				    (!requireClosed && idx.texcoord_index >= 0 && size_t(idx.texcoord_index) >= attrib.texcoords.size() / 2))
+					throw std::runtime_error("Invalid OBJ position, normal or texture index.");
 				positions[v].x = attrib.vertices[3 * std::size_t(idx.vertex_index) + 0];
 				positions[v].y = attrib.vertices[3 * std::size_t(idx.vertex_index) + 1];
 				positions[v].z = attrib.vertices[3 * std::size_t(idx.vertex_index) + 2];

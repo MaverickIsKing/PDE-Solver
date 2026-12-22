@@ -10,3 +10,5 @@
 glm/** linguist-vendored
 minifb/** linguist-vendored
 source/tiny_obj_loader.h linguist-vendored
+source/stb_image.h linguist-vendored
+source/display/FontData.inc linguist-generated

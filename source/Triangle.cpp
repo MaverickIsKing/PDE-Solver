@@ -75,7 +75,7 @@ bool Triangle::Intersect(Ray ray, Intersection& isect) const {
 	isect.normal = mNormal;
 	isect.shadingNormal = glm::normalize(b0 * mNormals[0] + b1 * mNormals[1] + b2 * mNormals[2]);
 	isect.tangent = mTangent;
-	isect.uv = b0 * mTexCoords[0] + b1 * mTexCoords[1] + b2 * mTexCoords[2];
+	isect.uv = GetTexCoord({b0, b1, b2});
 	isect.t = t;
 	return true;
 }
@@ -85,6 +85,13 @@ void Triangle::Sample(Vector3f& p, Vector3f& normal, float& pdf) const
 	p = UniformSampleTriangle(mPositions[0], mPositions[1], mPositions[2]);
 	normal = mNormal;
 	pdf = 1.0f / mArea;
+}
+
+void Triangle::SampleSurface(const Vector3f& b, Vector3f& p, Vector3f& normal) const
+{
+	p = b.x * mPositions[0] + b.y * mPositions[1] + b.z * mPositions[2];
+	const auto n = b.x * mNormals[0] + b.y * mNormals[1] + b.z * mNormals[2];
+	normal = glm::dot(n, n) > 1e-8f ? glm::normalize(n) : mNormal;
 }
 
 AABB Triangle::GetBounds() const

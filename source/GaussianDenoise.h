@@ -1,0 +1,18 @@
+#pragma once
+#include "GaussianGraph.h"
+
+// The reconstruction takes only the observations. In a synthetic test the
+// uncorrupted appearance stays with the evaluator, outside the graph.
+namespace GaussianDenoise
+{
+struct Result
+{
+	std::vector<Color> input, restored; // SH DC, including inactive splats
+	size_t active = 0, probes = 0;
+	uint64_t paths = 0, reused = 0;
+	double implicitRMSE = 0;
+};
+
+GaussianScene Observe(const GaussianScene& scene, double noise, uint64_t seed);
+Result Solve(const GaussianScene& observed, double strength, const PDESolver::Options& sampling, unsigned workers);
+} // namespace GaussianDenoise

@@ -41,6 +41,19 @@ public:
 		Vector3d diffusion{1};
 	};
 
+	// -div(alpha grad u) + sigma u = f. Provide s = sqrt(alpha)
+	// and its analytic Laplacian so the walk needs no finite differences.
+	struct Coefficients
+	{
+		double root = 1, laplacian = 0, absorption = 0, source = 0;
+	};
+	struct VariableProblem
+	{
+		std::function<Coefficients(const Vector3d&)> coefficients;
+		std::function<double(const Vector3d&)> boundary;
+		double majorant = 1; // Upper bound for q = sigma/alpha + Laplacian(s)/s >= 0.
+	};
+
 	struct Options
 	{
 		Method method = WALK_ON_PROBES;
@@ -56,6 +69,7 @@ public:
 		size_t probes = 0;
 		uint64_t paths = 0;
 		uint64_t reused = 0; // Intermediate exits are correlated with their paths.
+		uint64_t volumeEvents = 0; // Sampled interior points for spatially varying problems.
 	};
 
 	struct HeatProblem
@@ -85,6 +99,8 @@ public:
 	// Multiple workers may call the boundary function concurrently.
 	Result Solve(const Problem& problem, const std::vector<Vector3d>& points, const Options& options,
 	             unsigned workers = 1) const;
+	Result SolveVariable(const VariableProblem& problem, const std::vector<Vector3d>& points, const Options& options,
+	                     unsigned workers = 1) const;
 	HeatResult SolveHeat(const HeatProblem& problem, const std::vector<Vector3d>& points, const HeatOptions& options) const;
 	HeatResult SolveHeat(const HeatProblem& problem, const PDESlice& slice, const HeatOptions& options) const
 	{

@@ -11,7 +11,6 @@ class PDESampler
 {
 private:
 	std::mt19937_64 mGenerator;
-	double Random01() { return static_cast<double>(mGenerator() >> 11) * 0x1.0p-53; }
 
 	Vector3d GetDirection(double z)
 	{
@@ -21,6 +20,7 @@ private:
 	}
 
 public:
+	double Random01() { return static_cast<double>(mGenerator() >> 11) * 0x1.0p-53; }
 	explicit PDESampler(std::uint64_t seed) : mGenerator(seed) {}
 	Vector3d UniformSampleSphere() { return GetDirection(2.0 * Random01() - 1.0); }
 
