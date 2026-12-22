@@ -20,7 +20,9 @@ Display::Display(Source source)
 	for (const auto& map : mSource.maps)
 		if (map && !(std::isfinite(map->low) && std::isfinite(map->high) && map->high >= map->low))
 			throw std::invalid_argument("Invalid preview color scale.");
-	mPlaying = Animated();
+	if (!mSource.cameras.empty() && mSource.cameras.size() != mSource.frames.size())
+		throw std::invalid_argument("Expected one camera label per frame.");
+	mPlaying = Animated() && mSource.cameras.empty();
 }
 
 std::string Display::Title() const
@@ -29,7 +31,9 @@ std::string Display::Title() const
 	out << "PDE Solver  /  " << mSource.title << "  /  " << mSource.method;
 	if (!mSource.score)
 		out << "    RMSE " << mSource.frames[mIndex].rmse;
-	if (Animated())
+	if (!mSource.cameras.empty())
+		out << "    View " << mSource.cameras[mIndex];
+	else if (Animated())
 		out << "    t " << mSource.frames[mIndex].time << "/" << mSource.frames.back().time;
 	return out.str();
 }

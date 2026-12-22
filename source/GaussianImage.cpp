@@ -98,7 +98,7 @@ Display::Source GaussianImage::Preview(const std::string& title, const GaussianC
 	source.method = options.method == PDESolver::WALK_ON_PROBES ? "WoP" : "WoS";
 	if (heat) source.names[1] = "Implicit Euler";
 	source.names[3] = "Original";
-	source.caption = [](Display::View) { return std::string("ORIGINAL SPLAT COLORS"); };
+	source.caption = [](size_t, Display::View) { return std::string("ORIGINAL SPLAT COLORS"); };
 	source.side = mSize;
 	source.samples = mField.active.size();
 	source.probes = mField.probes;

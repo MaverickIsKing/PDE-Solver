@@ -70,9 +70,9 @@ void Display::DrawHeader()
 	const int sep = 76 + Canvas::Width(mSource.title, Canvas::TITLE);
 	c.Fill(sep, y - 10, 1, 20, LINE);
 	c.Text(sep + 18, y, mSource.method, VALUE, WHITE);
-	const std::string samples = Count(mSource.samples) + (mSource.setCamera ? " SPLATS" : " QUERIES");
+	const std::string samples = Count(mSource.samples) + (mSource.setCamera || !mSource.cameras.empty() ? " SPLATS" : " QUERIES");
 	c.Text(sep + 76, y, samples, SMALL, MUTED);
-	const std::string score = mSource.score ? mSource.score() : Number(mSource.frames[mIndex].rmse, 6);
+	const std::string score = mSource.score ? mSource.score(mIndex) : Number(mSource.frames[mIndex].rmse, 6);
 	const bool extra = !mSource.names[3].empty();
 	const int start = WIDTH - 18 - (extra ? 216 : 108);
 	const int sx = start - 26 - Canvas::Width(score, VALUE);
@@ -138,12 +138,16 @@ void Display::DrawPanel(int x, int width, View view)
 		c.Line(px, py, px, py + d * 5, color);
 		c.Line(px, py, px - d * 5, py + d * 5, color);
 	}
-	const int side = mSource.setCamera ? FIELD - 2 : FIELD - 32;
+	const bool imageView = mSource.setCamera || !mSource.cameras.empty();
+	// Keep the calibrated comparison at 1:1 so the visible samples match
+	// the PSNR and SSIM inputs exactly on the native canvas.
+	const int side = !mSource.cameras.empty() && mSource.side <= FIELD - 2 ? mSource.side :
+	                 (imageView ? FIELD - 2 : FIELD - 32);
 	const int left = x + (width - side) / 2;
-	c.Image(left, HEADER + 42 + (FIELD - side) / 2, side, image, mSource.side, bool(mSource.setCamera));
+	c.Image(left, HEADER + 42 + (FIELD - side) / 2, side, image, mSource.side, imageView);
 	if (!map && mSource.caption)
 	{
-		const auto text = mSource.caption(view);
+		const auto text = mSource.caption(mIndex, view);
 		c.Text(x + (width - Canvas::Width(text, SMALL)) / 2, FOOT - 23, text, SMALL, MUTED);
 	}
 	if (map)
@@ -196,7 +200,8 @@ void Display::DrawPlayback()
 	c.Fill(TRACK_LEFT, y - 2, TRACK_RIGHT - TRACK_LEFT, 4, HOVER);
 	c.Fill(TRACK_LEFT, y - 2, thumb - TRACK_LEFT, 4, ACCENT);
 	c.Fill(thumb - 3, y - 9, 7, 18, mHover == Action::Seek ? WHITE : ACCENT);
-	const std::string t = "t  " + Number(mSource.frames[mIndex].time) + " / " + Number(mSource.frames.back().time);
+	const std::string t = !mSource.cameras.empty() ? "VIEW  " + mSource.cameras[mIndex] :
+	                      "t  " + Number(mSource.frames[mIndex].time) + " / " + Number(mSource.frames.back().time);
 	c.Text(WIDTH - 19 - Canvas::Width(t, SMALL), y, t, SMALL, WHITE);
 }
 
@@ -220,6 +225,7 @@ void Display::DrawStatus()
 		c.Text(WIDTH - 200, y, "C", SMALL, WHITE);
 		c.Text(WIDTH - 178, y, "Reset", LABEL, mHover == Action::Reset ? ACCENT : MUTED);
 	}
+	else if (!mSource.cameras.empty()) c.Text(575, y, "1 / 2 / 3 / 4  Focus view      0  Compare", LABEL, MUTED);
 	else c.Text(651, y, "1 / 2 / 3  Focus view      0  Compare", LABEL, MUTED);
 	Outline(c, WIDTH - 108, y - 10, 34, 20, LINE);
 	c.Text(WIDTH - 101, y, "ESC", SMALL, WHITE);

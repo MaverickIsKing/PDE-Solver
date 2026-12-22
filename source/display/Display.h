@@ -28,6 +28,8 @@ public:
 		std::array<std::string, 4> names{"Estimate", "Exact solution", "Absolute error", ""};
 		std::array<std::optional<ColorMap>, 4> maps{};
 		std::vector<Frame> frames;
+		// Calibrated views use the frame controls, starting paused.
+		std::vector<std::string> cameras;
 		int side = 0, walks = 0;
 		unsigned workers = 1;
 		uint64_t seed = 1;
@@ -37,8 +39,8 @@ public:
 		std::function<void(Camera)> setCamera;
 		// RGB restoration measures error after projection, so the score
 		// must follow the viewpoint. Scalar errors stay in solver space.
-		std::function<std::string()> score;
-		std::function<std::string(View)> caption;
+		std::function<std::string(size_t)> score;
+		std::function<std::string(size_t, View)> caption;
 	};
 
 	explicit Display(Source source);

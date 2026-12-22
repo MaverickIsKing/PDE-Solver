@@ -19,12 +19,14 @@ enum ProblemKind
 	HEAT,
 	GAUSSIAN,
 	GAUSSIAN_VOLUME,
-	RESTORE
+	RESTORE,
+	COMPARE
 };
 
 inline constexpr const char* problems[] = {"Harmonic", "Poisson", "Constant", "Screened Poisson",
                                 "Advection-diffusion", "Anisotropic diffusion", "Heat equation",
-                                "Gaussian graph heat", "Gaussian volume", "Gaussian color restoration"};
+                                "Gaussian graph heat", "Gaussian volume", "Gaussian color restoration",
+                                "Gaussian view comparison"};
 
 namespace fs = std::filesystem;
 
@@ -44,7 +46,7 @@ struct Config
 	int heatSize = 80;
 	PDESolver::HeatOptions heat;
 
-	int splats = 8192, colorSplats = 32768, renderSize = 384;
+	int splats = 8192, colorSplats = 32768, comparisonSplats = 90000, renderSize = 384;
 	GaussianCamera camera;
 	std::optional<Vector3d> source;
 	double radius = 0.2, variation = 0.5;
@@ -60,14 +62,16 @@ struct Config
 		// No test noise means no known variance. Start with gentle smoothing.
 		// Otherwise scale the penalty by the injected variance. Cap it at
 		// the default experiment's strength to preserve narrow markings.
-		if (noise == 0) return 0.35;
+		if (kind == COMPARE || noise == 0) return 0.35;
 		const double ratio = noise / 0.16;
 		return std::clamp(3 * ratio * ratio, 1e-8, 3.0);
 	}
 
-	bool GaussianCase() const { return kind == GAUSSIAN || kind == GAUSSIAN_VOLUME || kind == RESTORE; }
-	bool GraphCase() const { return kind == GAUSSIAN || kind == RESTORE; }
-	int& SplatCount() { return kind == RESTORE ? colorSplats : splats; }
+	bool GaussianCase() const { return GraphCase() || kind == GAUSSIAN_VOLUME; }
+	bool GraphCase() const { return kind == GAUSSIAN || kind == RESTORE || kind == COMPARE; }
+	int& SplatCount() { return kind == COMPARE ? comparisonSplats : (kind == RESTORE ? colorSplats : splats); }
+	bool IsStudio() const { return mesh == meshDirectory / "studio" / "socket.obj"; }
+	bool IsPlane() const { return mesh == meshDirectory / "plane.obj"; }
 	bool IsBlub() const { return !sampleTexture.empty() && mesh.filename() == "blub.obj"; }
 	bool IsPLY() const
 	{
@@ -80,7 +84,7 @@ struct Config
 	PDESolver::Options& Sampling()
 	{
 		if (kind == GAUSSIAN_VOLUME) return volume;
-		if (kind == RESTORE) return colors;
+		if (kind == RESTORE || kind == COMPARE) return colors;
 		if (kind == HEAT || kind == GAUSSIAN) return TimeSettings().sampling;
 		return options;
 	}

@@ -36,7 +36,8 @@ public:
 	};
 
 	enum class Guidance { BASE, RESTORATION };
-	explicit GaussianGraph(const GaussianScene& scene, unsigned workers = 1, Guidance guidance = Guidance::BASE);
+	explicit GaussianGraph(const GaussianScene& scene, unsigned workers = 1, Guidance guidance = Guidance::BASE,
+	                       const std::vector<double>& confidence = {});
 	const std::vector<Node>& GetNodes() const { return mNodes; }
 	// Independent implicit Euler reference for comparison with the graph walks.
 	std::vector<double> ImplicitStep(const std::vector<double>& previous, double rate) const;

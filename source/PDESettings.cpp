@@ -17,9 +17,9 @@ the field in a terminal when enabled. Press Esc to return.
 Scripted runs and redirected input skip the window.
 
 For scripted runs:
-  --mesh FILE                 spot (default), cube, blub, OBJ or 3DGS PLY
+  --mesh FILE                 spot (default), cube, blub, studio, plane, OBJ or 3DGS PLY
   --method wos|wop            Heat defaults to wos, other cases wop. Graph supports wop only
-  --case harmonic|poisson|constant|screened|advection|anisotropic|heat|gaussian|gaussian-volume|restore
+  --case harmonic|poisson|constant|screened|advection|anisotropic|heat|gaussian|gaussian-volume|restore|compare
   --absorption A              Screened Poisson strength, positive (4)
   --drift B                   Advection along Z, signed Peclet number (2)
   --diffusion D               Anisotropic Y/X diffusivity ratio, positive (4)
@@ -39,8 +39,11 @@ Gaussian splatting:
   --case gaussian             Graph heat with WoP vs implicit Euler. Default for PLY
                               Defaults: 64 walks per probe, diffusivity 1, duration 18, 31 frames
   --case gaussian-volume      Spatially varying PDE in a padded box, 32 walks, normalized epsilon
+  --case compare              Original, PCG and WoP versus six reference views, no added noise
+                              --mesh studio (real photos) or plane (ray reference)
+                              Fixed cameras, 380 px, 1024 to 100000 splats (90000), 64 walks per probe
   --case restore              Screened RGB graph PDE, 64 WoP walks and 32768 splats
-  --noise S                   Synthetic RGB noise sigma, 0 to 0.5 (0.16 for OBJ, 0 for PLY)
+  --noise S                   Case 10 RGB noise, 0 to 0.5 (default 0.16, zero for studio, plane and PLY)
   --strength L                Positive smoothing. Scales with noise variance up to 3 (0.35 without noise)
   --texture FILE|none         PNG/JPEG for OBJ. Blub also accepts clownfish (default) or original
   --splats N                  Sample 1 to 1000000 Gaussians from an OBJ (8192)
@@ -49,8 +52,8 @@ Gaussian splatting:
   --radius R                  Initial heat width in scene half-extents (0.2)
   --variation B               Volume coefficient variation from 0 to 0.7 (0.5)
   --up AXIS                   World up x, y, z, -x, -y or -z (y). U cycles in the preview
-  --yaw DEGREES               Orbit from +X toward +Z (Spot -40, Blub 35, other 20)
-  --pitch DEGREES             Elevation from -89 to 89 (Spot/Blub 8, other 12)
+  --yaw DEGREES               Orbit from +X (Spot -40, Blub 35, plane 143, studio 130, other 20)
+  --pitch DEGREES             Elevation from -89 to 89 (Spot/Blub 8, plane 29, studio 40, other 12)
   --zoom Z                    Camera zoom from 0.1 to 3 (1)
 )";
 }
@@ -96,7 +99,7 @@ bool ParseYesNo(const std::string& answer)
 void SelectMesh(Config& c, const fs::path& file)
 {
 	c.mesh = file;
-	c.noise = c.IsPLY() ? 0 : 0.16;
+	c.noise = c.IsPLY() || c.IsStudio() || c.IsPlane() ? 0 : 0.16;
 	c.strength.reset();
 	c.sampleTexture.clear();
 	c.camera = {};
@@ -106,11 +109,15 @@ void SelectMesh(Config& c, const fs::path& file)
 		c.sampleTexture = file.parent_path() / "spot_texture.png";
 	else if (file.filename() == "blub.obj")
 		c.sampleTexture = file.parent_path() / "blub_texture.png";
+	else if (c.IsPlane())
+		c.sampleTexture = file.parent_path() / "plane.png";
 	if (!c.sampleTexture.empty() && !fs::is_regular_file(c.sampleTexture))
 		c.sampleTexture.clear();
 	c.texture = c.sampleTexture;
 	c.clownfish = c.IsBlub();
 	if (c.clownfish) c.camera = {35, 8, 1};
+	else if (c.IsPlane()) c.camera = {143, 29, 1.03};
+	else if (c.IsStudio()) c.camera = {130, 40, 0.95, 3};
 	else if (!c.sampleTexture.empty()) c.camera = {-40, 8, 1};
 }
 
@@ -126,6 +133,10 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 			file = c.meshDirectory / "cube.obj";
 		else if (value == "3" || value == "blub" || value == "Blub")
 			file = c.meshDirectory / "blub.obj";
+		else if (value == "4" || value == "studio")
+			file = c.meshDirectory / "studio" / "socket.obj";
+		else if (value == "5" || value == "plane")
+			file = c.meshDirectory / "plane.obj";
 		if (!fs::is_regular_file(file))
 			throw std::invalid_argument("Cannot find mesh file " + file.string());
 		if (c.mesh != file)
@@ -258,12 +269,16 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 			c.kind = GAUSSIAN_VOLUME;
 		else if (value == "10" || value == "restore")
 			c.kind = RESTORE;
+		else if (value == "11" || value == "compare")
+			c.kind = COMPARE;
 		else
-			throw std::invalid_argument("Choose a problem from 1 to 10.");
+			throw std::invalid_argument("Choose a problem from 1 to 11.");
 	}
 	else if (key == "--splats")
 	{
 		const int count = ParseInteger<int>(value);
+		if (c.kind == COMPARE && (count < 1024 || count > 100000))
+			throw std::invalid_argument("Choose 1024 to 100000 splats for the view comparison.");
 		if (count < 1 || count > 1000000)
 			throw std::invalid_argument("Choose 1 to 1000000 surface Gaussians.");
 		c.SplatCount() = count;
@@ -363,8 +378,19 @@ bool WouldReplaceInput(const Config& c)
 	{
 		if (!c.GaussianCase() && std::string_view(ext) == ".ply") continue;
 		const auto path = c.out.string() + ext;
-		if (fs::exists(path) && (fs::equivalent(c.mesh, path) ||
-		    (c.GaussianCase() && !c.texture.empty() && fs::exists(c.texture) && fs::equivalent(c.texture, path))))
+		if (!fs::exists(path)) continue;
+		if (c.kind == COMPARE && c.IsStudio())
+		{
+			// Protect the calibration files and photos even through hard links.
+			for (const auto& asset : fs::directory_iterator(c.mesh.parent_path()))
+			{
+				const auto type = asset.path().extension();
+				if ((type == ".txt" || type == ".png" || type == ".md") && fs::equivalent(asset.path(), path))
+					return true;
+			}
+		}
+		if (fs::equivalent(c.mesh, path) ||
+		    (c.GaussianCase() && !c.texture.empty() && fs::exists(c.texture) && fs::equivalent(c.texture, path)))
 			return true;
 	}
 	return false;
@@ -377,17 +403,21 @@ bool ParseArguments(Config& c, int argc, char** argv)
 		PrintHelp();
 		return false;
 	}
-	bool explicitCase = false;
+	bool explicitCase = false, explicitMesh = false;
 	for (int i = 1; i < argc; i += 2)
 	{
 		if (i + 1 == argc)
 			throw std::invalid_argument(std::string("Missing value for ") + argv[i]);
 		const std::string key = argv[i];
-		if (key == "--case")
-			explicitCase = true;
+		if (key == "--case") explicitCase = true;
+		if (key == "--mesh") explicitMesh = true;
 		if (key == "--case" || key == "--mesh")
 			SetOption(c, key, argv[i + 1]);
 	}
+	if (!explicitCase && (c.IsStudio() || c.IsPlane())) c.kind = COMPARE;
+	if (c.kind == COMPARE && !explicitMesh) SetOption(c, "--mesh", "studio");
+	if (c.kind == COMPARE && !(c.IsStudio() || c.IsPlane()))
+		throw std::invalid_argument("Use --mesh studio or --mesh plane for calibrated comparisons.");
 	if (!explicitCase && c.IsPLY())
 		c.kind = GAUSSIAN;
 	// Validate against the final case so the order of flags does not matter.
@@ -400,10 +430,12 @@ bool ParseArguments(Config& c, int argc, char** argv)
 		const bool camera = key == "--up" || key == "--yaw" || key == "--pitch" || key == "--zoom";
 		if ((heatOption && c.kind != HEAT && c.kind != GAUSSIAN) ||
 		    (camera && !c.GaussianCase()) ||
+		    (c.kind == COMPARE && (camera || key == "--size" || key == "--texture")) ||
 		    ((key == "--splats" || key == "--texture") && (!c.GaussianCase() || c.IsPLY())) ||
 		    (key == "--slice" && c.GaussianCase()) ||
 		    (key == "--epsilon" && c.GraphCase()) ||
-		    ((key == "--noise" || key == "--strength") && c.kind != RESTORE) ||
+		    (key == "--noise" && c.kind != RESTORE) ||
+		    (key == "--strength" && c.kind != RESTORE && c.kind != COMPARE) ||
 		    ((key == "--source" || key == "--radius") && c.kind != GAUSSIAN) ||
 		    (key == "--variation" && c.kind != GAUSSIAN_VOLUME) ||
 		    (key == "--absorption" && c.kind != SCREENED) ||

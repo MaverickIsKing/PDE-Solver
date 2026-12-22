@@ -1,0 +1,57 @@
+# The real executable must find its bundled data from another working directory.
+cmake_minimum_required(VERSION 3.16)
+set(work "${CMAKE_CURRENT_BINARY_DIR}/test-comparison-cli")
+file(MAKE_DIRECTORY "${work}")
+function(run_case valid)
+    execute_process(COMMAND "${SOLVER}" ${ARGN} WORKING_DIRECTORY "${work}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 240)
+    if(valid AND NOT status STREQUAL "0")
+        message(FATAL_ERROR "Comparison failed. ${output} ${error}")
+    elseif(NOT valid AND (status STREQUAL "0" OR NOT error MATCHES "PDESolver"))
+        message(FATAL_ERROR "Expected an input error. ${ARGN} ${status} ${error}")
+    endif()
+    set(report "${output}" PARENT_SCOPE)
+endfunction()
+
+foreach(ext bmp csv ply)
+    file(REMOVE "${work}/field.${ext}" "${work}/camera test.${ext}")
+endforeach()
+run_case(TRUE --splats 4096 --case compare --walks 16 --out "camera test")
+if(NOT report MATCHES "17 training views" OR NOT report MATCHES "no added noise" OR
+   NOT report MATCHES "WoP minus PCG" OR NOT report MATCHES "in [0-6]/6 views")
+    message(FATAL_ERROR "Incomplete real comparison. ${report}")
+endif()
+file(STRINGS "${work}/camera test.csv" scores)
+list(LENGTH scores rows)
+file(SIZE "${work}/camera test.bmp" bytes)
+if(NOT rows EQUAL 22 OR NOT bytes EQUAL 10396854 OR NOT scores MATCHES "pooled,WoP,")
+    message(FATAL_ERROR "Wrong rows, missing pooled scores or invalid BMP")
+endif()
+run_case(TRUE --mesh "camera test.ply" --case restore --walks 8 --size 64 --save no)
+if(NOT report MATCHES "No synthetic noise")
+    message(FATAL_ERROR "Could not re-open the reconstructed 3DGS PLY")
+endif()
+
+# Selecting the plane defaults to comparison. Blank answers must opt out of saving.
+string(REPEAT "\n" 12 defaults)
+file(WRITE "${work}/answers.txt" "5\n\n4096\n${defaults}")
+execute_process(COMMAND "${SOLVER}" WORKING_DIRECTORY "${work}" INPUT_FILE "${work}/answers.txt"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 240)
+if(NOT status STREQUAL "0" OR errors OR NOT output MATCHES "18 training views" OR
+   NOT output MATCHES "synthetic ray references" OR NOT output MATCHES "No files saved" OR
+   NOT output MATCHES "Problem .11 Gaussian view comparison")
+    message(FATAL_ERROR "Guided plane setup failed. ${output} ${errors}")
+endif()
+foreach(ext bmp csv ply)
+    if(EXISTS "${work}/field.${ext}")
+        message(FATAL_ERROR "The guided comparison unexpectedly wrote a file")
+    endif()
+endforeach()
+
+run_case(FALSE --case compare --mesh cube)
+run_case(FALSE --case compare --noise 0.1)
+run_case(FALSE --mesh studio --method wos)
+run_case(FALSE --mesh plane --size 384)
+run_case(FALSE --case compare --splats 100001)
+run_case(FALSE --mesh studio --yaw 12)
+run_case(FALSE --mesh studio --texture none)

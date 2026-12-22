@@ -1,0 +1,29 @@
+#pragma once
+#include "Camera.h"
+#include "GaussianScene.h"
+#include <string>
+
+namespace GaussianCapture
+{
+struct View
+{
+	std::string id;
+	Camera camera;
+	std::vector<Color> rgb;
+};
+
+constexpr int SIZE = 380;
+enum class Split { TRAIN, TEST };
+std::vector<View> PlaneViews(const SceneObject& object, Split split, unsigned workers);
+std::vector<View> LoadViews(const std::filesystem::path& manifest);
+
+struct Model
+{
+	GaussianScene scene;
+	std::vector<double> confidence; // Relative training visibility in splat order.
+};
+
+// Fit view-independent splat colors using only the supplied training set.
+// Keep evaluation images out of both the fit and the later diffusion step.
+Model Fit(const SceneObject& object, size_t count, const std::vector<View>& training, unsigned workers);
+} // namespace GaussianCapture

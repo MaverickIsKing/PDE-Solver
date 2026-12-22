@@ -4,14 +4,11 @@
 #include <array>
 #include <stdexcept>
 
-namespace
-{
-uint32_t Pack(const Color& rgb)
+uint32_t GaussianRenderer::Pack(const Color& rgb)
 {
 	const auto byte = [](float c) { return uint32_t(255 * std::clamp(c, 0.0f, 1.0f) + 0.5f); };
 	return 0xff000000u | (byte(rgb.r) << 16) | (byte(rgb.g) << 8) | byte(rgb.b);
 }
-} // namespace
 
 GaussianRenderer::GaussianRenderer(const GaussianScene& scene, int size, unsigned workers)
     : mScene(scene), mSize(size), mWorkers(workers), mBounds(scene.GetBounds())
@@ -38,6 +35,12 @@ void GaussianRenderer::SetCamera(const GaussianCamera& camera)
 	projection.Initialize(eye, mBounds.center, up, glm::radians(40.0),
 	                      1e-4 * mBounds.radius, 1e6 * mBounds.radius, mSize, mSize);
 
+	SetProjection(projection);
+}
+
+void GaussianRenderer::SetProjection(const Camera& projection)
+{
+	const auto& eye = projection.GetPosition();
 	mVisibility.clear();
 	mProjected.clear();
 	auto& visible = mProjected;
@@ -155,6 +158,32 @@ bool GaussianRenderer::ForEachHit(size_t id, Visit visit) const
 		}
 	}
 	return true;
+}
+
+std::vector<Vector4f> GaussianRenderer::BackProject(const std::vector<Color>& photo, const std::vector<Color>& rgb) const
+{
+	if (mVisibility.empty() || photo.size() != size_t(mSize) * mSize || rgb.size() != mScene.splats.size())
+		throw std::invalid_argument("Photo, camera and splat counts must match for fitting.");
+	std::vector<Vector4f> gradient(rgb.size(), Vector4f(0));
+	// Each worker owns a whole camera. Reuse its exact compositing weights
+	// for both passes, before the clamping and quantization used for display.
+	for (size_t tile = 0; tile < mVisibility.size(); ++tile)
+	{
+		const int left = int(tile % mTiles) * TILE, top = int(tile / mTiles) * TILE;
+		std::array<Color, TILE * TILE> residual;
+		for (int y = 0; y < TILE && top + y < mSize; ++y)
+			for (int x = 0; x < TILE && left + x < mSize; ++x)
+				residual[y * TILE + x] = photo[(top + y) * mSize + left + x];
+		ForEachHit(tile, [&](const Contribution& hit) {
+			residual[hit.pixel] -= hit.weight * rgb[hit.id];
+			return true;
+		});
+		ForEachHit(tile, [&](const Contribution& hit) {
+			gradient[hit.id] += hit.weight * Vector4f(residual[hit.pixel], 1);
+			return true;
+		});
+	}
+	return gradient;
 }
 
 std::vector<uint32_t> GaussianRenderer::Render(const std::vector<Color>& dc, bool directional) const

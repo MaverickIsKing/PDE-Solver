@@ -12,6 +12,7 @@ public:
 	         const std::function<double(const Vector3d&)>& reference, double time = -1);
 	static void ShareScales(std::vector<PDEImage>& frames);
 	static void SaveBitmap(const std::filesystem::path& path, int side, const std::vector<uint32_t>& frame);
+	static void SaveBitmap(const std::filesystem::path& path, int width, int height, const std::vector<uint32_t>& frame);
 	void PrintStats() const;
 	void Save(const std::filesystem::path& prefix) const;
 	static Display::Source Preview(const std::string& title, const std::vector<PDEImage>& frames,

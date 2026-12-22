@@ -83,9 +83,9 @@ Color GaussianScene::DirectionalColor(size_t id, const Vector3f& direction) cons
 
 // A training-free input for the bundled meshes. Pick triangles by world
 // area and reject crowded samples to keep the tangential spacing regular.
-GaussianScene GaussianScene::FromMesh(const SceneObject& object, size_t count, unsigned workers)
+GaussianScene GaussianScene::SampleMesh(const SceneObject& object, size_t count)
 {
-	if (count == 0 || count > 1000000 || !workers)
+	if (count == 0 || count > 1000000)
 		throw std::invalid_argument("Choose 1 to 1000000 surface Gaussians.");
 	std::vector<double> cumulative;
 	std::vector<const Triangle*> faces;
@@ -149,9 +149,17 @@ GaussianScene GaussianScene::FromMesh(const SceneObject& object, size_t count, u
 		g.rotation = glm::normalize(glm::quat_cast(Matrix3x3(tangent, glm::cross(n, tangent), n)));
 		g.scale = float(spacing) * Vector3f(0.76f, 0.70f, 0.10f);
 		g.opacity = 0.97f;
-		g.dc = material.GetAlbedo(g.center, face->GetTexCoord(barycentric));
+		const auto albedo = material.GetAlbedo(g.center, face->GetTexCoord(barycentric));
+		g.dc = (albedo - Color(0.5f)) / Gaussian::C0;
 		scene.splats.push_back(g);
 	}
+	return scene;
+}
+
+GaussianScene GaussianScene::FromMesh(const SceneObject& object, size_t count, unsigned workers)
+{
+	if (!workers) throw std::invalid_argument("Use at least one worker for surface lighting.");
+	auto scene = SampleMesh(object, count);
 	// Convert texture RGB to linear light, shade against the original
 	// triangles, and encode the final color in the constant SH term.
 	const BVH acceleration(object);
@@ -160,7 +168,7 @@ GaussianScene GaussianScene::FromMesh(const SceneObject& object, size_t count, u
 	PDEThreads::Run(scene.splats.size(), workers, [&](size_t i) {
 		auto& g = scene.splats[i];
 		const Color illumination = light.GetIrradiance(acceleration, g.center, g.rotation, offset);
-		const auto linear = glm::pow(g.dc, Color(2.2f)) * illumination;
+		const auto linear = glm::pow(glm::max(g.BaseColor(), Color(0)), Color(2.2f)) * illumination;
 		const Color rgb = glm::pow(glm::clamp(linear, Color(0), Color(1)), Color(1.0f / 2.2f));
 		g.dc = (rgb - Color(0.5f)) / Gaussian::C0;
 	});

@@ -2,13 +2,18 @@
 #include "GaussianScene.h"
 #include "OrbitCamera.h"
 
+class Camera;
 using GaussianCamera = OrbitCamera;
 
 class GaussianRenderer
 {
 public:
 	GaussianRenderer(const GaussianScene& scene, int size, unsigned workers);
+	static uint32_t Pack(const Color& rgb);
 	void SetCamera(const GaussianCamera& camera);
+	void SetProjection(const Camera& camera);
+	// A^T (photo - A rgb) and A^T 1 for the current fixed footprint matrix A.
+	std::vector<Vector4f> BackProject(const std::vector<Color>& photo, const std::vector<Color>& rgb) const;
 	// One DC coefficient per splat. Suppress the view-dependent term for error maps.
 	std::vector<uint32_t> Render(const std::vector<Color>& dc, bool directional = true) const;
 	std::vector<uint32_t> RenderOriginal() const;

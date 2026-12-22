@@ -1,26 +1,12 @@
 #include "ColorImage.h"
 #include "PDEImage.h"
+#include "ImageScore.h"
 #include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
-namespace
-{
-// RGB error on displayed 8-bit pixels. Return a sum of three squared
-// differences in [0,1] units, independent of the error map palette.
-double Difference(uint32_t a, uint32_t b)
-{
-	double sum = 0;
-	for (int k = 0; k <= 16; k += 8)
-	{
-		const int d = int((a >> k) & 255) - int((b >> k) & 255);
-		sum += d * d;
-	}
-	return sum / (255 * 255);
-}
-} // namespace
 
 void ColorImage::Score::Add(const Score& other)
 {
@@ -70,8 +56,8 @@ void ColorImage::SetCamera(const GaussianCamera& camera)
 		// dark surfaces. Background and nearly transparent tails are excluded.
 		if (coverage[i] < 0.05f) continue;
 		++mScore.pixels;
-		mScore.inputSquared += Difference(mInput[i], target[i]);
-		const double d = Difference(mRestored[i], target[i]);
+		mScore.inputSquared += ImageScore::Difference(mInput[i], target[i]);
+		const double d = ImageScore::Difference(mRestored[i], target[i]);
 		mScore.restoredSquared += d;
 		mError[i] = ColorMap{0, 0.25, true}.ColorAt(std::sqrt(d / 3));
 	}
@@ -89,8 +75,8 @@ Display::Source ColorImage::Preview(const GaussianCamera& camera, const PDESolve
 		source.names = {"Noisy input", "Restored", "Clean reference", "Error"};
 		source.maps[2].reset();
 		source.maps[3] = ColorMap{0, 0.25, true};
-		source.score = [this] { return mScore.PSNR(); };
-		source.caption = [this](Display::View view) {
+		source.score = [this](size_t) { return mScore.PSNR(); };
+		source.caption = [this](size_t, Display::View view) {
 			if (!mScore.pixels) return std::string("NO FOREGROUND");
 			if (view == Display::THIRD)
 				return std::to_string(mScore.pixels) + " FOREGROUND PIXELS";
@@ -103,7 +89,7 @@ Display::Source ColorImage::Preview(const GaussianCamera& camera, const PDESolve
 	else
 	{
 		source.scoreLabel = "RGB CHANGE";
-		source.score = [this] {
+		source.score = [this](size_t) {
 			if (!mScore.pixels) return std::string("No foreground");
 			std::ostringstream out;
 			out << std::fixed << std::setprecision(5) << mScore.RMSE();

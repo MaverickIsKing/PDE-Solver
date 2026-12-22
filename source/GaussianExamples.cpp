@@ -1,5 +1,6 @@
 #include "PDESettings.h"
 #include "ColorImage.h"
+#include "ComparisonImage.h"
 #include "GaussianImage.h"
 #include "GaussianSolver.h"
 #include "Material.h"
@@ -56,6 +57,48 @@ void RunRestoration(const Config& c, const GaussianScene& scene, bool interactiv
 		PDEPreview::Show(image.Preview(c.camera, options, c.workers));
 }
 
+// For both studio examples the reference views are first loaded after
+// the fit and both PDE solutions are complete. Neither solver sees them.
+void RunComparison(const Config& c, const SceneObject& object, bool interactive)
+{
+	using namespace GaussianCapture;
+	const auto& sampling = c.colors;
+	const bool photos = c.IsStudio();
+	std::cout << (photos ? "Studio socket block | real T-LESS photographs" : "Propeller plane | synthetic ray references")
+	          << " | no added noise | " << c.comparisonSplats << " surface samples | CPU threads " << c.workers
+	          << "\nFitting splat colors..." << std::endl;
+	const auto start = std::chrono::steady_clock::now();
+	const auto train = photos ? LoadViews(c.mesh.parent_path() / "train.txt") :
+	                            PlaneViews(object, Split::TRAIN, c.workers);
+	if (train.size() != (photos ? 17u : 18u))
+		throw std::runtime_error("Incomplete training set. Check the bundled view list.");
+	const auto fit = Fit(object, c.comparisonSplats, train, c.workers);
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	std::cout << train.size() << " training views | " << fit.scene.splats.size() << " observed splats | "
+	          << seconds << " s to prepare and fit\n"
+	          << "Solving screened RGB with PCG and WoP | strength " << c.Strength()
+	          << " | " << sampling.walks << " walks per probe | seed " << sampling.seed << std::endl;
+	const auto colors = GaussianDenoise::Solve(fit.scene, c.Strength(), sampling, c.workers, fit.confidence);
+	std::cout << colors.probes << " probes | " << colors.paths << " paths | " << colors.reused << " reused exits\n"
+	          << "Shared graph " << colors.graphSeconds << " s | PCG " << colors.referenceSeconds
+	          << " s | WoP " << colors.walkSeconds << " s\n";
+	const auto test = photos ? LoadViews(c.mesh.parent_path() / "test.txt") :
+	                           PlaneViews(object, Split::TEST, c.workers);
+	if (test.size() != 6) throw std::runtime_error("Expected six comparison views.");
+	for (const auto& view : test)
+		for (const auto& input : train)
+			if (view.id == input.id)
+				throw std::runtime_error("Training and comparison cameras overlap.");
+	const ComparisonImage image(fit.scene, colors, test, photos, c.workers);
+	image.Print();
+	if (c.saveFiles)
+		image.Save(c.out);
+	else
+		std::cout << "No files saved.\n";
+	if (interactive && PDEPreview::Available())
+		PDEPreview::Show(image.Preview(sampling, c.workers));
+}
+
 void RunGaussian(Config& c, bool interactive)
 {
 	GaussianScene scene;
@@ -66,11 +109,18 @@ void RunGaussian(Config& c, bool interactive)
 		Scene geometry;
 		auto* object = geometry.CreateSceneObject(Vector3f(0), Vector3f(0), 1);
 		object->CreatePrimitivesFromMesh(c.mesh.string(), false);
+		if (c.kind == COMPARE && c.IsPlane() && c.sampleTexture.empty())
+			throw std::runtime_error("Missing plane.png beside the plane mesh.");
 		std::optional<Texture> texture;
 		if (!c.texture.empty())
 			texture = Texture::CreateFromFile(c.texture);
 		Material material{texture ? &*texture : nullptr, c.clownfish};
 		object->SetMaterial(&material);
+		if (c.kind == COMPARE)
+		{
+			RunComparison(c, *object, interactive);
+			return;
+		}
 		scene = GaussianScene::FromMesh(*object, c.SplatCount(), c.workers);
 	}
 

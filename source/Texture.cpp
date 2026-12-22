@@ -31,6 +31,7 @@ Texture Texture::CreateFromFile(const std::filesystem::path& path)
 
 Color Texture::GetPixel(int x, int y) const
 {
+	if (mData.empty()) throw std::invalid_argument("Load a texture before reading pixels.");
 	const auto mirrorPadding = [](int v, int size) {
 		v %= 2 * size;
 		if (v < 0) v += 2 * size;

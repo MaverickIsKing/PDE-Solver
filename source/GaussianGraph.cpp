@@ -104,8 +104,12 @@ double Dot(const std::vector<double>& a, const std::vector<double>& b)
 }
 } // namespace
 
-GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guidance guidance)
+GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guidance guidance,
+                             const std::vector<double>& confidence)
 {
+	if (!confidence.empty() && (guidance != Guidance::RESTORATION || confidence.size() != scene.splats.size() ||
+	    !std::all_of(confidence.begin(), confidence.end(), [](double d) { return d > 0 && std::isfinite(d); })))
+		throw std::invalid_argument("Expected a positive confidence for every color observation.");
 	if (!workers) throw std::invalid_argument("Use at least one graph worker.");
 	const double radius = scene.GetBounds().radius;
 	std::vector<Vector3d> positions;
@@ -204,10 +208,10 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 		// halves the conductance. Rebuild the diagonal so L still kills constants.
 		PDEThreads::Run(mNodes.size(), workers, [&](size_t i) {
 			auto& node = mNodes[i];
-			// RGB observations have the same noise variance regardless of
-			// Gaussian volume. Use unit fidelity here so tiny features do
-			// not disappear. Physical heat above retains its volume masses.
-			node.mass = 1;
+			// A calibrated color fit supplies per-splat observation support.
+			// Ordinary RGB restoration uses equal fidelity. Neither depends
+			// on the volume masses used by the physical heat equation.
+			node.mass = confidence.empty() ? 1 : confidence[node.splat];
 			node.degree = 0;
 			for (auto& e : node.edges)
 			{

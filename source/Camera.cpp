@@ -19,7 +19,26 @@ void Camera::Initialize(const Vector3d& p, const Vector3d& target, const Vector3
 	    0, -height * 0.5, 0, 0,
 	    0, 0, 1, 0,
 	    width * 0.5, height * 0.5, 0, 1);
-	const auto combined = viewport * projection * view;
+	SetProjection(viewport * projection * view, p, n, f);
+}
+
+void Camera::InitializePhoto(const Matrix3x3d& rotation, const Vector3d& translation,
+                             double fx, double fy, double cx, double cy)
+{
+	// Extrinsics map object coordinates to R * p + t. Pass the principal
+	// point in the same corner-based units as our ray and splat samplers.
+	const auto gram = glm::transpose(rotation) * rotation - Matrix3x3d(1);
+	if (!(fx > 0 && fy > 0 && std::isfinite(fx) && std::isfinite(fy) &&
+	      std::isfinite(cx) && std::isfinite(cy) && std::isfinite(glm::length(translation)) &&
+	      glm::determinant(rotation) > 0 &&
+	      glm::length(gram[0]) + glm::length(gram[1]) + glm::length(gram[2]) < 1e-4))
+		throw std::invalid_argument("Invalid camera calibration.");
+	const glm::dmat4 intrinsic(fx, 0, 0, 0, 0, fy, 0, 0, cx, cy, 1, 1, 0, 0, -1e-4, 0);
+	SetProjection(intrinsic * glm::dmat4(rotation), -glm::inverse(rotation) * translation, 1e-4, DBL_MAX);
+}
+
+void Camera::SetProjection(const glm::dmat4& combined, const Vector3d& p, double n, double f)
+{
 	const auto inverse = glm::inverse(combined);
 	for (int i = 0; i < 4; ++i)
 		for (int j = 0; j < 4; ++j)

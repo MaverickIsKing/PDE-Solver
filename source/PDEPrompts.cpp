@@ -75,16 +75,21 @@ bool AskMesh(Config& c)
 		current = "2 Cube";
 	else if (c.mesh == c.meshDirectory / "blub.obj")
 		current = "3 Blub";
+	else if (c.IsStudio()) current = "4 Studio";
+	else if (c.IsPlane()) current = "5 Plane";
 	if (!Ask(c, "--mesh", "Mesh", current,
 	         "Choose a sample, paste an OBJ path, or load a trained 3DGS PLY for cases 8 to 10.\n"
-	         "1  Spot (cow)    2  Cube (simple test)    3  Blub (fish)"))
+	         "1  Spot (cow)    2  Cube (simple test)    3  Blub (fish)\n"
+	         "4  Studio socket block (real photos)    5  Propeller plane (custom model)"))
 		return false;
 	// A slice from the last mesh might lie outside the new one.
 	if (c.mesh != oldMesh)
 	{
 		c.slice.reset();
 		c.source.reset();
-		if (c.IsPLY() && !c.GaussianCase())
+		if (c.IsStudio() || c.IsPlane())
+			c.kind = COMPARE;
+		else if (c.kind == COMPARE || (c.IsPLY() && !c.GaussianCase()))
 			c.kind = GAUSSIAN;
 	}
 	return true;
@@ -110,6 +115,7 @@ bool AskProblem(Config& c)
 	         "8  Gaussian graph heat spreads on the splats with WoP. Compare to implicit Euler.\n"
 	         "9  Gaussian volume samples a variable-coefficient PDE at the splat centers.\n"
 	         "10 Restore splat colors with WoP. Optionally add noise to measure improvement.\n"
+	         "11 Compare original splats, PCG and WoP on six views of mesh 4 or 5. No added noise.\n"
 	         "Cases 1-7 need a closed OBJ. Cases 8-10 accept OBJ surfaces or 3DGS PLY.");
 }
 
@@ -177,6 +183,18 @@ bool AskSettings(Config& c, const AABB& box)
 
 bool AskGaussian(Config& c)
 {
+	if (c.kind == COMPARE)
+	{
+		if (!c.IsStudio() && !c.IsPlane())
+			throw std::invalid_argument("Choose mesh 4 (studio photos) or 5 (plane) for case 11.");
+		std::cout << (c.IsStudio() ? "17 training photos and 6 held-out photographs." :
+		                              "A custom plane with separate ray-traced reference views.")
+		          << " Fixed cameras at 380 pixels. No added noise.\n";
+		return Ask(c, "--splats", "Surface splats", c.SplatCount(),
+		           "Use 1024 to 100000 surface samples. Smaller counts are quicker but lose detail.") &&
+		       Ask(c, "--strength", "Color smoothing", c.Strength(),
+		           "Positive weight for both PCG and WoP. Larger values smooth more and can soften edges.");
+	}
 	if (!c.IsPLY() && !Ask(c, "--splats", "Surface splats", c.SplatCount(),
 	         "Sample 1 to 1000000 oriented Gaussians on the OBJ. More splats capture finer geometry."))
 		return false;
@@ -262,7 +280,8 @@ bool AskSamplingAndSave(Config& c)
 	         "Use 1 to run serially or up to " + std::to_string(numThreads) + " to run walks in parallel."))
 		return false;
 	// Saving is opt-in for each solve, even when reusing the last settings.
-	const auto save = AskYesNo(c.GaussianCase() ?
+	const auto save = AskYesNo(c.kind == COMPARE ?
+	    "\nSave the comparison BMP, scores CSV and WoP PLY? Press Enter to skip saving." : c.GaussianCase() ?
 	    "\nSave the final BMP, CSV and recolored 3DGS PLY? Press Enter to skip saving." : c.kind == HEAT ?
 	    "\nSave the final heat frame as BMP and CSV? Press Enter to skip saving." :
 	    "\nSave the BMP image and CSV samples? Press Enter to skip saving.");
