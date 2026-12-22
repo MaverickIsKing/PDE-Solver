@@ -2,6 +2,7 @@
 #include "BVH.h"
 #include "Material.h"
 #include "PDEThreads.h"
+#include "Texture.h"
 #include <stdexcept>
 
 namespace
@@ -33,14 +34,10 @@ Color Sample(const BVH& bvh, const Material& material, const Ray& ray)
 	                  + band * (glass ? Color(0.36f, 0.6f, 0.8f) : Color(0.018f));
 	return glm::pow(glm::clamp(linear, Color(0), Color(1)), Color(1.0f / 2.2f));
 }
-} // namespace
 
-std::vector<GaussianCapture::View> GaussianCapture::PlaneViews(const SceneObject& object, Split split, unsigned workers)
+std::vector<GaussianCapture::View> Cameras(bool training)
 {
-	if (!workers || !object.GetMaterial())
-		throw std::invalid_argument("The plane needs a surface material and a positive worker count.");
-	const BVH bvh(object);
-	const bool training = split == Split::TRAIN;
+	using namespace GaussianCapture;
 	std::vector<View> views;
 	const auto add = [&](int yaw, int pitch) {
 		const double a = glm::radians(double(yaw)), b = glm::radians(double(pitch));
@@ -71,6 +68,32 @@ std::vector<GaussianCapture::View> GaussianCapture::PlaneViews(const SceneObject
 		add(215, 38);
 		add(312, 63);
 	}
+	return views;
+}
+} // namespace
+
+std::vector<GaussianCapture::View> GaussianCapture::LoadPlaneTest(const std::filesystem::path& directory)
+{
+	auto views = Cameras(false);
+	for (size_t i = 0; i < views.size(); ++i)
+	{
+		const auto image = Texture::CreateFromFile(directory / ("plane-" + std::to_string(i) + ".bmp"));
+		if (image.Width() != SIZE || image.Height() != SIZE)
+			throw std::runtime_error("Unexpected plane reference dimensions.");
+		for (int y = 0; y < SIZE; ++y)
+			for (int x = 0; x < SIZE; ++x)
+				views[i].rgb[y * SIZE + x] = image.GetPixel(x, y);
+	}
+	return views;
+}
+
+std::vector<GaussianCapture::View> GaussianCapture::PlaneViews(const SceneObject& object, Split split, unsigned workers)
+{
+	if (!workers || !object.GetMaterial())
+		throw std::invalid_argument("The plane needs a surface material and a positive worker count.");
+	const BVH bvh(object);
+	const bool training = split == Split::TRAIN;
+	auto views = Cameras(training);
 	// One primary per training pixel. Independently supersample each
 	// reference pixel on a regular grid, with no camera or color jitter.
 	const int rate = training ? 1 : 2;

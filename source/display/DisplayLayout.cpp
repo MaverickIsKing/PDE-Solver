@@ -71,19 +71,22 @@ void Display::DrawHeader()
 	c.Fill(sep, y - 10, 1, 20, LINE);
 	c.Text(sep + 18, y, mSource.method, VALUE, WHITE);
 	const std::string samples = Count(mSource.samples) + (mSource.setCamera || !mSource.cameras.empty() ? " SPLATS" : " QUERIES");
-	c.Text(sep + 76, y, samples, SMALL, MUTED);
+	// The comparison label includes its optional RGB refinement budget.
+	const int sampleX = sep + 44 + Canvas::Width(mSource.method, VALUE);
 	const std::string score = mSource.score ? mSource.score(mIndex) : Number(mSource.frames[mIndex].rmse, 6);
 	const bool extra = !mSource.names[3].empty();
 	const int start = WIDTH - 18 - (extra ? 216 : 108);
 	const int sx = start - 26 - Canvas::Width(score, VALUE);
 	const auto label = mSource.score ? mSource.scoreLabel : "RMSE";
 	const int labelX = sx - 17 - Canvas::Width(label, SMALL);
+	if (sampleX + Canvas::Width(samples, SMALL) < labelX - 20)
+		c.Text(sampleX, y, samples, SMALL, MUTED);
 	c.Text(labelX, y, label, SMALL, MUTED);
 	c.Text(sx, y, score, VALUE, WHITE);
 	if (mSource.probes)
 	{
 		const auto probes = Count(mSource.probes) + " PROBES";
-		const int x = sep + 102 + Canvas::Width(samples, SMALL);
+		const int x = sampleX + 26 + Canvas::Width(samples, SMALL);
 		if (x + Canvas::Width(probes, SMALL) < labelX - 20) c.Text(x, y, probes, SMALL, MUTED);
 	}
 
@@ -211,8 +214,9 @@ void Display::DrawStatus()
 	const int top = Height() - STATUS, y = top + STATUS / 2;
 	c.Fill(0, top, WIDTH, STATUS, PANEL);
 	c.Fill(0, top, WIDTH, 1, LINE);
-	const auto settings = std::to_string(mSource.workers) + " CPU THREADS    " + Count(mSource.walks) +
-	                     (mSource.probes ? " WALKS / PROBE" : " WALKS / POINT") + "    SEED " + std::to_string(mSource.seed);
+	const auto settings = std::to_string(mSource.workers) + (mSource.workers == 1 ? " CPU THREAD    " : " CPU THREADS    ") +
+	                      Count(mSource.walks) + (mSource.walks == 1 ? " WALK" : " WALKS") +
+	                      (mSource.probes ? " / PROBE" : " / POINT") + "    SEED " + std::to_string(mSource.seed);
 	c.Text(19, y, settings, SMALL, MUTED);
 	if (mSource.setCamera)
 	{

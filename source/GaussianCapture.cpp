@@ -7,6 +7,15 @@
 #include <sstream>
 #include <stdexcept>
 
+GaussianCapture::Model GaussianCapture::LoadModel(const std::filesystem::path& file)
+{
+	Model model;
+	model.scene = GaussianScene::LoadPLY(file, &model.confidence);
+	if (model.confidence.empty())
+		throw std::runtime_error("Missing training confidence in " + file.string());
+	return model;
+}
+
 std::vector<GaussianCapture::View> GaussianCapture::LoadViews(const std::filesystem::path& manifest)
 {
 	std::ifstream file(manifest);

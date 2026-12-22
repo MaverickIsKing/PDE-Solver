@@ -46,7 +46,7 @@ struct Config
 	int heatSize = 80;
 	PDESolver::HeatOptions heat;
 
-	int splats = 8192, colorSplats = 32768, comparisonSplats = 90000, renderSize = 384;
+	int splats = 8192, colorSplats = 32768, comparisonSplats = 0, renderSize = 384;
 	GaussianCamera camera;
 	std::optional<Vector3d> source;
 	double radius = 0.2, variation = 0.5;
@@ -54,6 +54,8 @@ struct Config
 	PDESolver::Options volume;
 
 	PDESolver::Options colors{PDESolver::WALK_ON_PROBES, 64};
+	PDESolver::Options comparison{PDESolver::WALK_ON_PROBES, 1};
+	int sweeps = 8;
 	double noise = 0.16;
 	std::optional<double> strength;
 	double Strength() const
@@ -72,6 +74,8 @@ struct Config
 	int& SplatCount() { return kind == COMPARE ? comparisonSplats : (kind == RESTORE ? colorSplats : splats); }
 	bool IsStudio() const { return mesh == meshDirectory / "studio" / "socket.obj"; }
 	bool IsPlane() const { return mesh == meshDirectory / "plane.obj"; }
+	fs::path Models() const { return meshDirectory.parent_path() / "models"; }
+	fs::path FittedModel() const { return Models() / (IsStudio() ? "studio.ply" : "plane.ply"); }
 	bool IsBlub() const { return !sampleTexture.empty() && mesh.filename() == "blub.obj"; }
 	bool IsPLY() const
 	{
@@ -84,7 +88,8 @@ struct Config
 	PDESolver::Options& Sampling()
 	{
 		if (kind == GAUSSIAN_VOLUME) return volume;
-		if (kind == RESTORE || kind == COMPARE) return colors;
+		if (kind == COMPARE) return comparison;
+		if (kind == RESTORE) return colors;
 		if (kind == HEAT || kind == GAUSSIAN) return TimeSettings().sampling;
 		return options;
 	}

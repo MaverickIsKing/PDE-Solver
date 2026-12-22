@@ -50,6 +50,17 @@ public:
 	};
 	RGBStep SolveRGB(const std::vector<Vector3d>& observed, double rate,
 	                 const PDESolver::Options& sampling, unsigned workers) const;
+	// A pair of adjacent splats forms an analytic probe. A query returns
+	// just the requested graph rows, in caller order, without a global pass.
+	using RGB = std::vector<Vector3d>;
+	RGBStep QueryRGB(const RGB& observed, double rate, const PDESolver::Options& sampling,
+	                 const std::vector<uint32_t>& queries, unsigned workers, bool reuse = true) const;
+	RGBStep SolveEdgeProbes(const RGB& observed, double rate, const PDESolver::Options& sampling,
+	                        unsigned workers, bool reuse = true) const;
+	// Optional deterministic variance reduction, also usable on its own.
+	void RefineRGB(const RGB& observed, RGB& estimate, double rate, int sweeps, unsigned workers) const;
+	// All CPU workers process rows. Zero iterations selects the converged solve.
+	RGB ImplicitRGB(const RGB& observed, double rate, unsigned workers, int iterations = 0) const;
 	GaussianField SolveHeat(const std::vector<double>& initial, const PDESolver::HeatOptions& options,
 	                        bool keepFrames = true) const;
 

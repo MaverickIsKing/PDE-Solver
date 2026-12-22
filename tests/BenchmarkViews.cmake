@@ -13,13 +13,13 @@ if(NOT DEFINED WORKERS)
 endif()
 
 set(csv "${CMAKE_CURRENT_BINARY_DIR}/comparison.csv")
-file(WRITE "${csv}" "scene,workers,walks,seed,splats,original_psnr_db,original_ssim,pcg_psnr_db,pcg_ssim,wop_psnr_db,wop_ssim,higher_psnr_views,splat_rmse,fit_s,render_ms_per_view,graph_s,pcg_s,wop_s\n")
+file(WRITE "${csv}" "scene,workers,walks,seed,splats,original_psnr_db,original_ssim,pcg_psnr_db,pcg_ssim,wop_psnr_db,wop_ssim,higher_psnr_views,splat_rmse,load_s,render_ms_per_view,graph_s,pcg_s,wop_s\n")
 
 function(measure scene threads walks seed)
     message(STATUS "${scene}  workers ${threads}  walks ${walks}  seed ${seed}")
     execute_process(
         COMMAND "${SOLVER}" --case compare --mesh "${scene}" --threads "${threads}" --seed "${seed}"
-                --walks "${walks}" --strength 0.35 --splats 90000 --save no
+                --walks "${walks}" --strength 0.35 --splats 0 --sweeps 8 --save no
         RESULT_VARIABLE status OUTPUT_VARIABLE report ERROR_VARIABLE error)
     if(NOT status STREQUAL "0")
         message(FATAL_ERROR "Comparison failed. ${report} ${error}")
@@ -54,11 +54,11 @@ endfunction()
 
 foreach(scene studio plane)
     foreach(seed RANGE 1 5)
-        foreach(walks 16 64 256)
+        foreach(walks 1 4 16)
             measure("${scene}" "${WORKERS}" "${walks}" "${seed}")
         endforeach()
         if(WORKERS GREATER 1 AND seed LESS 4)
-            measure("${scene}" 1 64 "${seed}")
+            measure("${scene}" 1 1 "${seed}")
         endif()
     endforeach()
 endforeach()

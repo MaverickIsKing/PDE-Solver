@@ -7,9 +7,9 @@ Run `PDESolver` with no arguments. Select **4** for the studio photos, **5** for
 | **8 · Graph heat** | Heat moves between connected splats. | Graph WoP, implicit Euler, absolute difference |
 | **9 · Variable coefficients** | Spherical WoP or WoS in a continuous box enclosing the model. | Estimated field, analytic field, absolute error |
 | **10 · Color restoration** | Edge-aware screened diffusion on the splat graph. | Noisy input, restored RGB, clean reference. With zero added noise the panels show the input, result and amount of change. |
-| **11 · [View comparison](Comparison.md)** | Fit view-independent splat colors, then solve a visibility-weighted screened PDE. | Original rendering, WoP and a separate reference view. Press **4** for PCG. |
+| **11 · [View comparison](Comparison.md)** | Load fitted Gaussians and solve a visibility-weighted screened PDE. | Original rendering, WoP and a separate reference view. Press **4** for PCG. |
 
-Cases 8 and 9 visualize a scalar PDE by changing the base color of the splats. Cases 10 and 11 solve for red, green and blue. All four run on the CPU. Case 11 fits colors on known geometry, using the camera poses and training views. No external software or network is needed.
+Cases 8 and 9 visualize a scalar PDE by changing the base color of the splats. Cases 10 and 11 solve for red, green and blue. All four run on the CPU. Case 11 loads the [bundled fitted models](../scenes/models.zip) directly. A positive sample count refits the colors on known geometry using the original camera poses and training views. Both workflows run offline.
 
 ## Rendering and controls
 
@@ -108,7 +108,43 @@ $$
 
 The analytic solution is $u=H/(5s)$. Only its boundary values enter the walk. The code compares the sampled result to interior values after solving. The parameter $\beta$ ranges from 0 to 0.7, keeping $s$ positive. At zero, diffusion is constant and screening remains spatially varying.
 
+## Edge probes for calibrated color
+
+The [mesh-free comparison](Comparison.md) starts from the original fitted PLY values $y$. The weight $m_i$ is the training visibility of splat $i$ relative to mean support, limited to $[0.03,10]$. A weakly observed splat can borrow more of its color from neighbors. For the degree $d_i=\sum_j w_{ij}$, each row of $(M+\lambda L)x=My$ reads
+
+$$
+x_i = \frac{m_i y_i + \lambda\sum_j w_{ij}x_j}{m_i+\lambda d_i}.
+$$
+
+[GaussianRGB.cpp](../source/GaussianRGB.cpp) integrates the local term and stratifies launches across the remaining weight. A path carries the three RGB components together. On crossing an edge $i\to j$, use the pair $\{i,j\}$ as a probe and enter at $j$. Write $b_i=m_i/\lambda$, $a_i=b_i+d_i$ and $w=w_{ij}$. The probe matrix has diagonal $a_i,a_j$ and off-diagonal $-w$. Row $j$ of its inverse is proportional to $(w,a_i)$. This accounts exactly for all backtracking inside the pair.
+
+| Next event | Unnormalized mass | Contribution or next step |
+| --- | --- | --- |
+| Stop in this probe | $w b_i + a_i b_j$ | Return $(w b_i y_i + a_i b_j y_j)/(w b_i+a_i b_j)$. |
+| Exit through $j$ | $a_i(d_j-w)$ | Sample an outside neighbor of $j$ in proportion to edge weight. |
+| Exit through $i$ | $w(d_i-w)$ | Do the same at $i$, excluding $j$. |
+
+These masses sum to $a_i a_j-w^2$, the determinant. A closed two-node component is exact. An isolated node returns its input color. A walk exceeding the step limit reports a failure. It never substitutes a truncated value.
+
+### Reuse and refinement
+
+The full solver orders rows spatially and processes groups of 16 in three passes. The first two rows in each group launch independent paths. The next four may stop at completed rows. The final ten may reuse either earlier pass. The decision precedes the continuation and depends only on row membership. Each cached estimate has the required expectation. Sharing can correlate nearby errors. CPU workers claim tiles through [PDEThreads](../source/PDEThreads.h), and each row has its own seeded stream.
+
+For a small list of graph indices, `QueryRGB` launches only at those indices. Its temporary storage scales with the query count. Paths can visit any splat in the original graph. Scattered requests with fewer than one selected neighbor per row on average skip the cache. The [timing report](WalkOnProbes.md) measures both workloads.
+
+Case 11 defaults to a **hybrid**. Start with the sampled $x_0$ and let $F$ be the row formula above evaluated simultaneously over all rows. The first sweep sets $x_1=F(x_0)$. Later sweeps use a fixed two-step extrapolation
+
+$$
+x_{k+1}=F(x_k)+0.55\left(F(x_k)-x_{k-1}\right).
+$$
+
+The screened solution is a fixed point, so the linear error recurrence preserves zero mean when the initial error has zero mean. Individual estimates may overshoot. The display clips to its color range only after solving. Set **Refinement sweeps** to **0** for pure walks, or choose **8** for the default. Changing the number of walks and changing the number of deterministic sweeps have different costs.
+
+The reference solves RGB with Jacobi-preconditioned conjugate gradients. The channels share matrix traversal and keep independent step sizes and convergence tests. Numeric reductions have a fixed order. The interactive comparison uses a fully converged reference. The matched-time benchmark additionally caps PCG at the first qualifying iteration.
+
 ## RGB restoration and its limits
+
+This section describes **case 10** with uniform fidelity. Case 11 uses the [confidence-weighted variant](#edge-probes-for-calibrated-color) above.
 
 ![Spot with injected color noise, the WoP restoration and the original lit surface](restoration-spot.png)
 
@@ -121,7 +157,7 @@ $$
 
 Here the observation weights are **one per sample**. A small geometric volume can still carry important color detail. Using physical heat masses in this test over-smoothed small features in a trained scene. Each probe walk carries a three-component value. The solver traces each path once for all three channels. The graph and right-hand side are built exclusively from the observed data.
 
-The restoration graph adds a local color guide. For each node, the guide mixes 25% of its observed color with 75% of a weighted neighbor average. It uses base graph weights times $\exp(-4\|y_i-y_j\|^2)$. Isolated nodes keep their own colors. An edge between guides $g_i,g_j$ is multiplied by $1/(1+(\|g_i-g_j\|/0.22)^6)$. This limits bleeding across markings. Both the guide and unit observation weights are specific to this restoration experiment.
+The restoration graph adds a local color guide. For each node, the guide mixes 25% of its observed color with 75% of a weighted neighbor average. It uses base graph weights times $\exp(-4\|y_i-y_j\|^2)$. Isolated nodes keep their own colors. An edge between guides $g_i,g_j$ is multiplied by $1/(1+(\|g_i-g_j\|/0.22)^6)$. This limits bleeding across markings. Case 11 uses the same guide with visibility-dependent observation weights.
 
 `--noise 0` filters the supplied appearance directly. This is the case 10 default for a PLY, the studio block and the plane. Without an independent clean target, the terminal reports the RGB change and agreement with the implicit solve. Neither is evidence of an improvement in image quality. Use light smoothing for fine detail. Large strengths can blur markings. This filter changes color only and cannot reconstruct missing geometry, compensate for a faulty camera or eliminate geometric floaters.
 
@@ -178,6 +214,7 @@ The [PLY reader](../source/GaussianPLY.cpp) accepts ASCII or binary little-endia
 | `f_dc_0` … `f_dc_2` | Constant RGB spherical harmonic coefficients |
 | `f_rest_*` | Optional complete channel-major coefficients, 9, 24 or 45 scalars for degrees 1, 2 or 3 |
 | `boundary`, `conductivity` | Optional scalar edge cue in [0,1] and positive material coefficient |
+| `pde_confidence` | Training visibility in the two fitted case 11 inputs. Optional for other PLYs. Standard recolored exports omit this fit-specific field. |
 
 The reader rejects ordinary XYZ/RGB point clouds, incomplete SH bands and compressed splat formats. The binary export writes 32-bit 3DGS fields, placeholder zero normals, the optional graph attributes and the new DC colors. Extra optimizer fields, comments, face records and unknown custom metadata are dropped. Keep the original model. The app rejects output paths that would replace the input.
 

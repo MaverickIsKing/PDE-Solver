@@ -101,7 +101,7 @@ void CheckByteOrder()
 }
 } // namespace
 
-GaussianScene GaussianScene::LoadPLY(const std::filesystem::path& path)
+GaussianScene GaussianScene::LoadPLY(const std::filesystem::path& path, std::vector<double>* confidence)
 {
 	std::ifstream input(path, std::ios::binary);
 	if (!input)
@@ -131,6 +131,12 @@ GaussianScene GaussianScene::LoadPLY(const std::filesystem::path& path)
 	const auto boundary = hasBoundary ? header.Find("boundary") : Property{};
 	const auto conductivity = hasConductivity ? header.Find("conductivity") : Property{};
 
+	// Optional training support travels with a fitted model. Ordinary
+	// 3DGS files still load without it and use uniform data fidelity.
+	const bool weighted = confidence && header.props.count("pde_confidence");
+	const auto support = weighted ? header.Find("pde_confidence") : Property{};
+	std::vector<double> weights;
+	if (weighted) weights.reserve(header.count);
 	GaussianScene scene;
 	std::vector<char> record(header.stride);
 	std::vector<double> row(header.props.size());
@@ -191,18 +197,31 @@ GaussianScene GaussianScene::LoadPLY(const std::filesystem::path& path)
 			g.conductivity = get(conductivity);
 		if (g.boundary < 0 || g.boundary > 1 || g.conductivity <= 0)
 			throw std::runtime_error("Use boundary scores in [0,1] and positive conductivity.");
+		if (weighted)
+		{
+			const double value = get(support);
+			if (!(value > 0)) throw std::runtime_error("Expected positive PLY training confidence.");
+			weights.push_back(value);
+		}
 		scene.splats.push_back(g);
 		for (size_t k = 0; k < terms; ++k)
 			scene.harmonics.emplace_back(get(rest[k]), get(rest[k + terms]), get(rest[k + 2 * terms]));
 	}
+	if (confidence) *confidence = std::move(weights);
 	return scene;
 }
 
-void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector<Color>& dc) const
+void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector<Color>& dc,
+                            const std::vector<double>& confidence) const
 {
 	CheckByteOrder();
 	if (dc.size() != splats.size() || splats.empty())
 		throw std::invalid_argument("Expected one DC color per Gaussian.");
+	if (!confidence.empty() && (confidence.size() != splats.size() ||
+	    !std::all_of(confidence.begin(), confidence.end(), [](double w) {
+		    return std::isfinite(w) && w <= FLT_MAX && float(w) > 0;
+	    })))
+		throw std::invalid_argument("Expected one positive training confidence per Gaussian.");
 	const size_t terms = Terms();
 	for (const auto& color : dc)
 		if (!std::isfinite(glm::length(Vector3d(color))))
@@ -222,7 +241,9 @@ void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector
 	out << "property float opacity\n";
 	group("scale_", 3);
 	group("rot_", 4);
-	out << "property float boundary\nproperty float conductivity\nend_header\n";
+	out << "property float boundary\nproperty float conductivity\n";
+	if (!confidence.empty()) out << "property float pde_confidence\n";
+	out << "end_header\n";
 	const auto put = [&](float x) { out.write(reinterpret_cast<const char*>(&x), sizeof(x)); };
 	for (size_t i = 0; i < splats.size(); ++i)
 	{
@@ -241,6 +262,7 @@ void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector
 		for (int c = 0; c < 3; ++c) put(std::log(g.scale[c]));
 		put(g.rotation.w); put(g.rotation.x); put(g.rotation.y); put(g.rotation.z);
 		put(g.boundary); put(g.conductivity);
+		if (!confidence.empty()) put(float(confidence[i]));
 	}
 	out.close();
 	if (!out)

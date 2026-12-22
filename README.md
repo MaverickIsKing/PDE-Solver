@@ -6,7 +6,9 @@
 
 ![Original Gaussian rendering, Walk on Probes and a real held-out studio photograph](docs/studio-comparison.png)
 
-The socket block uses 17 photographs for its color fit. On **six separate photos**, Walk on Probes (WoP) raised pooled foreground PSNR from **21.786 to 21.821 dB** and SSIM from **0.65479 to 0.65949**. Five views improved and one lost detail. A deterministic preconditioned conjugate gradient (PCG) solve reached **21.824 dB**. The difference is small. The [comparison report](docs/Comparison.md) includes the per-view results, CPU timings and a reproducible five-seed benchmark.
+The default loads the fitted Gaussians directly, with **no triangle mesh at runtime**. Leave new surface samples at **0** for this workflow. The model was prepared using 17 studio photographs. On **six separate photos**, one Walk on Probes (WoP) path per splat and eight refinement sweeps raised pooled foreground PSNR from **21.786 to 21.824 dB** and SSIM from **0.65479 to 0.65959**. Five views improved. The [comparison report](docs/Comparison.md) includes the regression and the plane measurements.
+
+**Where is WoP faster?** With the graph ready, pure WoP at 128 scattered points beat full-graph preconditioned conjugate gradient (PCG) by **6.4×** on the studio part and **14.1×** on the plane. At 4,096 points PCG won on both. For a full solve, the default hybrid runs close to PCG and pure WoP costs more. See the [matched-error CPU benchmark](docs/WalkOnProbes.md) for budgets, timing scope, controls and papers. Run the **compare_solvers** target in CMake Tools to repeat it.
 
 ![Original plane, graph WoP and an independently ray-traced reference](docs/plane-comparison.png)
 
@@ -32,7 +34,7 @@ In a three-view test with synthetic noise, foreground PSNR improved from **23.91
 
 1. Open the `PDE-Solver` folder containing `CMakeLists.txt`. Select the `vs2022` or `vs2026` configure preset for your installation, then the corresponding `-release` build preset. The presets need CMake 3.21+ for [Visual Studio 2022](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2017%202022.html) or 4.2+ for [Visual Studio 2026](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html). A manual C++17 configuration also works.
 2. Build the project and select **PDESolver** as the launch target. Run it in a terminal that accepts keyboard input. Leave the launch arguments empty.
-3. Press **Enter** through the prompts to preview the harmonic field on Spot without saving files. CMake copies the meshes, textures, photographs and calibration files beside the executable. Keep its `scenes` folder with it if you move it.
+3. Press **Enter** through the prompts to preview the harmonic field on Spot without saving files. CMake unpacks the fitted PLYs and copies the meshes, textures, photographs and calibration files beside the executable. Keep its `scenes` folder with it if you move it.
 4. Press **1**, **2** or **3** in MiniFB to view one field, **0** to compare and **Esc** to return to the terminal. Press **Y** to set up another solve or **Enter** to finish.
 
 Use the matching CTest preset to run the geometry, solver, splatting, display and interactive setup tests. The build uses vendored libraries. To collect the executable, sample assets and dependency notices in a separate folder, run `cmake --install build/vs2022 --config Release --prefix build/package` from the project root. Substitute `vs2026` if you chose that preset.
@@ -73,9 +75,9 @@ Choose a sample mesh or paste the path to a trained 3DGS PLY. For a surface mesh
 | **8 · Graph heat** | Diffusion on a sparse graph of nearby splats, using a WoP estimator with shared exits. | Independent implicit Euler solve on the same graph. |
 | **9 · Gaussian volume** | WoP or WoS for spatially varying diffusion and absorption. Samples are taken at the splat centers inside a padded box. | Analytic field evaluated at each center. |
 | **10 · Color restoration** | Edge-aware screened diffusion on the splat graph, applied to each RGB channel. | Held-out clean render when adding synthetic noise. Otherwise the third panel measures change. |
-| **11 · View comparison** | Fit splat colors on a known mesh and solve a visibility-weighted graph PDE with WoP and PCG. | Separate studio photos or ray-traced views. Fixed cameras, no injected noise. |
+| **11 · View comparison** | Load fitted splats or refit on the OBJ, then solve a visibility-weighted graph PDE with WoP and PCG. | Separate studio photos or ray-traced views. Fixed cameras, no injected noise. |
 
-The [Gaussian guide](docs/Gaussian.md) describes the graph operator, probe estimator, volume solver, supported PLY properties, controls, measurements and paper references. Cases 8–10 can use an existing PLY. Case 11 creates its model from the bundled inputs, with no separate training tools.
+The [Gaussian guide](docs/Gaussian.md) describes the graph operator, probe estimator, volume solver, supported PLY properties, controls, measurements and paper references. Cases 8–10 can use an existing PLY. Case 11 reads the bundled PLYs directly. The **prepare_models** target recreates them offline from the original geometry and training data.
 
 The interactive setup defaults to **no files**. Saving a Gaussian result writes a final BMP, a CSV of active samples and a recolored 3DGS PLY. Use a fresh output prefix. In case 11 the BMP is a contact sheet of all six views and the CSV contains per-view and pooled scores. Scripted runs skip MiniFB and save by default.
 
@@ -140,7 +142,7 @@ Start `PDESolver` with no arguments. Each prompt explains the choice and shows t
 | 8 · Gaussian graph heat | Heat on the splat graph. | Source, width, diffusivity, end time and frames. |
 | 9 · Gaussian volume | Variable-coefficient PDE at the splats. | Diffusivity variation, default **0.5**. |
 | 10 · Gaussian color restoration | Filter observed RGB with WoP. | Noise and smoothing strength. Choose **0** noise to filter without adding noise. |
-| 11 · Gaussian view comparison | Compare conventional rendering, PCG and WoP on known cameras. | Mesh 4 or 5, 90,000 samples, smoothing 0.35, 64 walks, 380 × 380. |
+| 11 · Gaussian view comparison | Compare conventional rendering, PCG and WoP on known cameras. | 4 or 5, fitted PLY, smoothing 0.35, one walk, eight refinement sweeps, 380 × 380. Set sweeps to zero for pure walks. |
 
 Cases 1–7 supply boundary values from a known solution so you can measure the numerical error. Changing a coefficient also changes the example's boundary data. Examples 4–7 use the longest half-extent of the mesh to define normalized coordinates. See the [equations and reference functions](docs/Method.md#additional-equations).
 
@@ -256,6 +258,8 @@ Keep the scene alive while the solver uses its triangles. Pass `true` when loadi
 | [GaussianScene.cpp](source/GaussianScene.cpp), [GaussianPLY.cpp](source/GaussianPLY.cpp) | Sample and light a textured OBJ or read and write a 3DGS model. |
 | [Camera.cpp](source/Camera.cpp), [GaussianRenderer.cpp](source/GaussianRenderer.cpp) | Project 3D covariances and composite depth-ordered splats on CPU tiles. |
 | [GaussianGraph.cpp](source/GaussianGraph.cpp), [GaussianProbes.cpp](source/GaussianProbes.cpp) | Build the weighted graph, solve the implicit system and sample shared graph exits. |
+| [GaussianRGB.cpp](source/GaussianRGB.cpp) | Evaluate selected graph rows, reuse two-node probe estimates, refine RGB and run multithreaded PCG. |
+| [BenchmarkSolvers.cpp](tests/BenchmarkSolvers.cpp), [TestRGB.cpp](tests/TestRGB.cpp) | Measure matched solver accuracy and verify seeded estimates, constant channels and exact pairs. |
 | [GaussianSolver.cpp](source/GaussianSolver.cpp), [GaussianDenoise.cpp](source/GaussianDenoise.cpp) | Run graph heat, the [variable-coefficient volume solver](source/VariableSolver.cpp) and RGB restoration. |
 | [GaussianCapture.cpp](source/GaussianCapture.cpp), [PlaneViews.cpp](source/PlaneViews.cpp) | Read calibrated photos, generate synthetic views and fit fixed-geometry splat colors. |
 | [ComparisonImage.cpp](source/ComparisonImage.cpp), [ImageScore.cpp](source/ImageScore.cpp) | Score the three methods against unseen cameras and display or save aligned comparisons. |

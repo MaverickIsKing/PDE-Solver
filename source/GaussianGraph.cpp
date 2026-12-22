@@ -41,28 +41,47 @@ class Nearest
 		Split(mid + 1, end);
 	}
 
+	// Keep the 50 smallest (distance, original index) pairs. A closer
+	// candidate replaces the root in one sift, with deterministic ties.
+	static void Consider(Neighbor item, std::vector<Neighbor>& best)
+	{
+		if (best.size() < CANDIDATES)
+		{
+			best.push_back(item);
+			if (best.size() == CANDIDATES) std::make_heap(best.begin(), best.end());
+			return;
+		}
+		if (!(item < best.front())) return;
+		size_t parent = 0;
+		while (2 * parent + 1 < CANDIDATES)
+		{
+			size_t child = 2 * parent + 1;
+			if (child + 1 < CANDIDATES && best[child] < best[child + 1]) ++child;
+			if (!(item < best[child])) break;
+			best[parent] = best[child];
+			parent = child;
+		}
+		best[parent] = item;
+	}
+
 	void Search(uint32_t i, size_t begin, size_t end, std::vector<Neighbor>& best) const
 	{
-		if (end <= begin)
+		// Scanning short leaves saves recursive calls. Candidate distances
+		// and the pruning test still use the original double precision.
+		if (end - begin <= 12)
+		{
+			for (size_t k = begin; k < end; ++k)
+			{
+				const uint32_t j = mOrder[k];
+				const auto d = mPositions[i] - mPositions[j];
+				if (i != j) Consider({glm::dot(d, d), j}, best);
+			}
 			return;
+		}
 		const size_t mid = (begin + end) / 2;
 		const uint32_t j = mOrder[mid];
 		const Vector3d d = mPositions[i] - mPositions[j];
-		if (i != j)
-		{
-			const Neighbor item{glm::dot(d, d), j};
-			if (best.size() < CANDIDATES)
-			{
-				best.push_back(item);
-				std::push_heap(best.begin(), best.end());
-			}
-			else if (item < best.front())
-			{
-				std::pop_heap(best.begin(), best.end());
-				best.back() = item;
-				std::push_heap(best.begin(), best.end());
-			}
-		}
+		if (i != j) Consider({glm::dot(d, d), j}, best);
 		const double split = d[mAxis[mid]];
 		Search(i, split < 0 ? begin : mid + 1, split < 0 ? mid : end, best);
 		if (best.size() < CANDIDATES || split * split <= best.front().first)
@@ -70,6 +89,8 @@ class Nearest
 	}
 
 public:
+	const std::vector<uint32_t>& Order() const { return mOrder; }
+
 	explicit Nearest(const std::vector<Vector3d>& p) : mPositions(p), mOrder(p.size()), mAxis(p.size())
 	{
 		std::iota(mOrder.begin(), mOrder.end(), 0u);
@@ -135,7 +156,9 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 
 	const Nearest tree(positions);
 	std::vector<std::vector<Edge>> directed(mNodes.size());
-	PDEThreads::Run(mNodes.size(), workers, [&](size_t i) {
+	PDEThreads::RunRows<64>(mNodes.size(), workers, [&](size_t index) {
+		const size_t i = tree.Order()[index];
+		directed[i].reserve(NEIGHBORS);
 		auto best = tree.Find(uint32_t(i));
 		for (auto& candidate : best)
 		{
@@ -161,14 +184,19 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 	});
 
 	// Form (W + W^T)/2 and prune after summing both directed contributions.
+	std::vector<size_t> incoming(mNodes.size());
+	for (const auto& row : directed)
+		for (const auto& e : row) ++incoming[e.to];
+	for (size_t i = 0; i < mNodes.size(); ++i)
+		mNodes[i].edges.reserve(directed[i].size() + incoming[i]);
 	for (uint32_t i = 0; i < mNodes.size(); ++i)
 		for (const auto& edge : directed[i])
 		{
 			mNodes[i].edges.push_back({edge.to, edge.weight * 0.5});
 			mNodes[edge.to].edges.push_back({i, edge.weight * 0.5});
 		}
-	for (auto& node : mNodes)
-	{
+	PDEThreads::RunRows<64>(mNodes.size(), workers, [&](size_t i) {
+		auto& node = mNodes[i];
 		auto& edges = node.edges;
 		std::sort(edges.begin(), edges.end(), [](Edge a, Edge b) { return a.to < b.to; });
 		size_t n = 0;
@@ -183,7 +211,7 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 		edges.erase(std::remove_if(edges.begin(), edges.end(), [](Edge e) { return e.weight < 1e-8; }), edges.end());
 		for (const auto& e : edges)
 			node.degree += e.weight;
-	}
+	});
 	if (guidance == Guidance::RESTORATION)
 	{
 		// A noisy color alone is a poor indicator of an edge. Construct a
@@ -191,7 +219,7 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 		// center contribution so thin markings survive the neighborhood mean.
 		std::vector<Vector3d> guide(mNodes.size());
 		const auto rgb = [&](size_t i) { return Vector3d(scene.splats[mNodes[i].splat].BaseColor()); };
-		PDEThreads::Run(mNodes.size(), workers, [&](size_t i) {
+		PDEThreads::RunRows<64>(mNodes.size(), workers, [&](size_t i) {
 			const auto center = rgb(i);
 			Vector3d sum(0);
 			double total = 0;
@@ -206,7 +234,7 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 		});
 		// Symmetric edge stopping. A distance of 0.22 in normalized RGB
 		// halves the conductance. Rebuild the diagonal so L still kills constants.
-		PDEThreads::Run(mNodes.size(), workers, [&](size_t i) {
+		PDEThreads::RunRows<64>(mNodes.size(), workers, [&](size_t i) {
 			auto& node = mNodes[i];
 			// A calibrated color fit supplies per-splat observation support.
 			// Ordinary RGB restoration uses equal fidelity. Neither depends
@@ -221,6 +249,24 @@ GaussianGraph::GaussianGraph(const GaussianScene& scene, unsigned workers, Guida
 				node.degree += e.weight;
 			}
 		});
+
+		// Keep neighboring training samples together for both RGB solvers.
+		// Preserve the splat ID and all weights, including the order of sums.
+		if (!confidence.empty())
+		{
+			std::vector<uint32_t> index(mNodes.size());
+			for (uint32_t i = 0; i < index.size(); ++i)
+				index[tree.Order()[i]] = i;
+			std::vector<Node> packed;
+			packed.reserve(mNodes.size());
+			for (auto old : tree.Order())
+			{
+				auto& node = packed.emplace_back(mNodes[old]);
+				for (auto& e : node.edges)
+					e.to = index[e.to];
+			}
+			mNodes.swap(packed);
+		}
 	}
 }
 

@@ -69,6 +69,15 @@ void CheckPLY(const fs::path& work)
 	      round.splats.front().logit == 100 && round.splats.back().logit == -100 &&
 	      round.splats[0].boundary == g.boundary && round.splats[0].conductivity == g.conductivity,
 	      "Binary PLY changed SH terms, opacity or graph properties");
+	std::vector<double> confidence{3.0};
+	GaussianScene::LoadPLY(output, &confidence);
+	Check(confidence.empty(), "Unexpected confidence on an ordinary PLY");
+	scene.SavePLY(output, dc, {0.5, 2});
+	const auto weighted = GaussianScene::LoadPLY(output, &confidence);
+	Check(confidence == std::vector<double>({0.5, 2}) && weighted.harmonics == scene.harmonics,
+	      "Training confidence corrupted the PLY vertex layout");
+	ExpectError([&] { scene.SavePLY(output, dc, {1}); }, "Partial confidence array accepted");
+	ExpectError([&] { scene.SavePLY(output, dc, {0, 1}); }, "Zero confidence accepted");
 	fs::resize_file(output, fs::file_size(output) - 1);
 	ExpectError([&] { GaussianScene::LoadPLY(output); }, "Truncated binary PLY accepted");
 	for (auto text : {"not a PLY", "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nend_header\n",

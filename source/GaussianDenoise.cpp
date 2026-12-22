@@ -1,7 +1,5 @@
 #include "GaussianDenoise.h"
 #include "PDESampler.h"
-#include "PDEThreads.h"
-#include <array>
 #include <chrono>
 #include <stdexcept>
 
@@ -33,7 +31,7 @@ GaussianScene GaussianDenoise::Observe(const GaussianScene& scene, double noise,
 
 GaussianDenoise::Result GaussianDenoise::Solve(const GaussianScene& observed, double strength,
                                                const PDESolver::Options& sampling, unsigned workers,
-                                               const std::vector<double>& confidence)
+                                               const std::vector<double>& confidence, int sweeps)
 {
 	if (!(strength > 0 && std::isfinite(strength)) || !workers)
 		throw std::invalid_argument("Use a positive finite color smoothing strength and worker count.");
@@ -55,7 +53,13 @@ GaussianDenoise::Result GaussianDenoise::Solve(const GaussianScene& observed, do
 	for (const auto& node : nodes)
 		rgb.emplace_back(observed.splats[node.splat].BaseColor());
 	const auto beginWalk = Clock::now();
-	const auto solved = graph.SolveRGB(rgb, strength, sampling, workers);
+	auto solved = confidence.empty() ? graph.SolveRGB(rgb, strength, sampling, workers) :
+	                                  graph.SolveEdgeProbes(rgb, strength, sampling, workers);
+	if (!confidence.empty())
+	{
+		result.sweeps = sweeps;
+		graph.RefineRGB(rgb, solved.estimate, strength, sweeps, workers);
+	}
 	result.walkSeconds = std::chrono::duration<double>(Clock::now() - beginWalk).count();
 	result.probes = solved.probes;
 	result.paths = solved.paths;
@@ -63,24 +67,19 @@ GaussianDenoise::Result GaussianDenoise::Solve(const GaussianScene& observed, do
 	for (size_t i = 0; i < nodes.size(); ++i)
 		result.restored[nodes[i].splat] = Color((solved.estimate[i] - Vector3d(0.5)) / double(Gaussian::C0));
 
-	// This comparison uses an independent implicit solve for each channel.
+	// The reference solves each color channel to convergence independently.
+	// Time only the solver in both cases. SH conversion and scoring follow.
 	result.reference = result.input;
 	const auto beginPCG = Clock::now();
-	std::array<double, 3> errors{};
-	PDEThreads::Run(3, workers, [&](size_t channel) {
-		const auto c = int(channel);
-		std::vector<double> values(nodes.size());
-		for (size_t i = 0; i < nodes.size(); ++i)
-			values[i] = rgb[i][c];
-		const auto reference = graph.ImplicitStep(values, strength);
-		for (size_t i = 0; i < nodes.size(); ++i)
-		{
-			result.reference[nodes[i].splat][c] = float((reference[i] - 0.5) / Gaussian::C0);
-			const double error = solved.estimate[i][c] - reference[i];
-			errors[c] += error * error;
-		}
-	});
+	const auto reference = graph.ImplicitRGB(rgb, strength, workers);
 	result.referenceSeconds = std::chrono::duration<double>(Clock::now() - beginPCG).count();
-	result.implicitRMSE = std::sqrt((errors[0] + errors[1] + errors[2]) / (3 * nodes.size()));
+	double squared = 0;
+	for (size_t i = 0; i < nodes.size(); ++i)
+	{
+		result.reference[nodes[i].splat] = Color((reference[i] - Vector3d(0.5)) / double(Gaussian::C0));
+		const auto error = solved.estimate[i] - reference[i];
+		squared += glm::dot(error, error);
+	}
+	result.implicitRMSE = std::sqrt(squared / (3 * nodes.size()));
 	return result;
 }

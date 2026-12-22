@@ -190,8 +190,8 @@ bool AskGaussian(Config& c)
 		std::cout << (c.IsStudio() ? "17 training photos and 6 held-out photographs." :
 		                              "A custom plane with separate ray-traced reference views.")
 		          << " Fixed cameras at 380 pixels. No added noise.\n";
-		return Ask(c, "--splats", "Surface splats", c.SplatCount(),
-		           "Use 1024 to 100000 surface samples. Smaller counts are quicker but lose detail.") &&
+		return Ask(c, "--splats", "New surface samples", c.SplatCount(),
+		           "Use 0 to load fitted Gaussian splats without a mesh. Enter 1024 to 100000 to refit on the OBJ.") &&
 		       Ask(c, "--strength", "Color smoothing", c.Strength(),
 		           "Positive weight for both PCG and WoP. Larger values smooth more and can soften edges.");
 	}
@@ -267,6 +267,9 @@ bool AskSamplingAndSave(Config& c)
 	const bool probes = sampling.method == PDESolver::WALK_ON_PROBES;
 	if (!Ask(c, "--walks", probes ? "Walks per probe" : "Walks per point", sampling.walks,
 	         "Choose at least 1 path. More walks usually reduce noise but take longer."))
+		return false;
+	if (c.kind == COMPARE && !Ask(c, "--sweeps", "Refinement sweeps", c.sweeps,
+	         "Choose 0 for pure WoP. Each extra sweep averages neighboring estimates to reduce sampling error."))
 		return false;
 	if (!c.GraphCase() && !Ask(c, "--epsilon", "Boundary tolerance (epsilon)", sampling.epsilon,
 	         c.kind == GAUSSIAN_VOLUME ? "Stop within this positive distance of the padded cube in normalized units." :

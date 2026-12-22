@@ -86,7 +86,7 @@ Display::Source ComparisonImage::Preview(const PDESolver::Options& sampling, uns
 {
 	Display::Source source;
 	source.title = mPhotos ? "Socket block" : "Propeller plane";
-	source.method = "WoP";
+	source.method = mColors.sweeps ? "WoP + " + std::to_string(mColors.sweeps) + " sweeps" : "WoP";
 	source.names = {"Original 3DGS", "Walk on Probes", mPhotos ? "Held-out photo" : "Ray reference", "PCG"};
 	source.side = SIDE;
 	source.samples = mColors.active;

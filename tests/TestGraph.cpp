@@ -18,6 +18,54 @@ GaussianScene Grid(int width, int height)
 	return scene;
 }
 
+// A brute-force search checks the short-leaf traversal and deterministic
+// ties across the 50-candidate cutoff. Strongly elongated splats make the
+// Euclidean shortlist and the final metric select different neighbors.
+void CheckNearest()
+{
+	auto scene = Grid(13, 11);
+	for (auto& g : scene.splats) g.scale = Vector3f(3, 0.5, 0.1);
+	const GaussianGraph graph(scene, 4);
+	const auto& nodes = graph.GetNodes();
+	std::vector<std::vector<double>> expected(nodes.size(), std::vector<double>(nodes.size()));
+	const double eps = 1e-10 * 18;
+	for (uint32_t i = 0; i < nodes.size(); ++i)
+	{
+		std::vector<std::pair<double, uint32_t>> best;
+		for (uint32_t j = 0; j < nodes.size(); ++j)
+			if (i != j)
+			{
+				const auto d = scene.splats[i].center - scene.splats[j].center;
+				best.emplace_back(glm::dot(d, d), j);
+			}
+		std::sort(best.begin(), best.end());
+		best.resize(50);
+		for (auto& [distance, j] : best)
+		{
+			const auto d = scene.splats[i].center - scene.splats[j].center;
+			distance = d.x * d.x / (18 + eps) + d.y * d.y / (0.5 + eps);
+		}
+		std::sort(best.begin(), best.end());
+		for (size_t k = 0; k < 10; ++k)
+		{
+			const auto [d, j] = best[k];
+			const double w = 0.5 * std::exp(-0.5 * d);
+			expected[i][j] += w;
+			expected[j][i] += w;
+		}
+	}
+	for (size_t i = 0; i < nodes.size(); ++i)
+	{
+		for (const auto& e : nodes[i].edges)
+		{
+			Check(std::abs(e.weight - expected[i][e.to]) < 1e-10, "Wrong k-d tree neighbor");
+			expected[i][e.to] = 0;
+		}
+		Check(std::all_of(expected[i].begin(), expected[i].end(), [](double w) { return w == 0; }),
+		      "Missing k-d tree neighbor");
+	}
+}
+
 // A two-vertex graph fits entirely in one probe. This checks the exact
 // inverse block and the independent PCG reference against a closed form.
 void CheckPair()
@@ -175,6 +223,7 @@ void CheckWalks()
 int main()
 try
 {
+	CheckNearest();
 	CheckPair();
 	CheckSheets();
 	CheckRGB();

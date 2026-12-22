@@ -5,6 +5,7 @@
 *.bmp binary
 *.png binary
 *.gif binary
+*.zip binary
 
 # Keep the language breakdown focused on the solver and its tests.
 glm/** linguist-vendored

@@ -37,6 +37,7 @@ struct GaussianScene
 	// Sample geometry and albedo without lighting for calibrated color fits.
 	static GaussianScene SampleMesh(const SceneObject& object, size_t count);
 	static GaussianScene FromMesh(const SceneObject& object, size_t count, unsigned workers = 1);
-	static GaussianScene LoadPLY(const std::filesystem::path& path);
-	void SavePLY(const std::filesystem::path& path, const std::vector<Color>& dc) const;
+	static GaussianScene LoadPLY(const std::filesystem::path& path, std::vector<double>* confidence = nullptr);
+	void SavePLY(const std::filesystem::path& path, const std::vector<Color>& dc,
+	             const std::vector<double>& confidence = {}) const;
 };

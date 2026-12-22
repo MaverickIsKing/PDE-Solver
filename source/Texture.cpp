@@ -5,6 +5,7 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
+#define STBI_ONLY_BMP
 #define STBI_ONLY_JPEG
 #define STBI_MAX_DIMENSIONS 8192
 #include "stb_image.h"
@@ -24,7 +25,7 @@ Texture Texture::CreateFromFile(const std::filesystem::path& path)
 	    stbi_load_from_memory(encoded.data(), int(encoded.size()), &texture.mWidth, &texture.mHeight, &channels, 3),
 	    stbi_image_free);
 	if (!data)
-		throw std::runtime_error("Use a PNG or JPEG texture up to 8192 pixels per side.");
+		throw std::runtime_error("Use a BMP, PNG or JPEG texture up to 8192 pixels per side.");
 	texture.mData.assign(data.get(), data.get() + 3 * texture.mWidth * texture.mHeight);
 	return texture;
 }

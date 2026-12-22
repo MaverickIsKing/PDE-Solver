@@ -28,7 +28,7 @@ target_link_libraries(Walks PUBLIC Geometry Threads::Threads)
 add_library(Gaussians
     source/Material.cpp source/Material.h source/Light.cpp source/Light.h source/Texture.h source/Texture.cpp source/stb_image.h
     source/GaussianScene.h source/GaussianScene.cpp source/GaussianPLY.cpp
-    source/GaussianGraph.h source/GaussianGraph.cpp source/GaussianProbes.cpp
+    source/GaussianGraph.h source/GaussianGraph.cpp source/GaussianRGB.cpp source/GaussianProbes.cpp
     source/GaussianSolver.h source/GaussianSolver.cpp
     source/GaussianCapture.cpp source/GaussianCapture.h source/PlaneViews.cpp
     source/GaussianDenoise.h source/GaussianDenoise.cpp
@@ -49,7 +49,28 @@ add_executable(PDESolver
     source/PDEExamples.cpp source/GaussianExamples.cpp source/PDEPreview.h)
 target_link_libraries(PDESolver PRIVATE Images)
 
+# Rebuild the fitted inputs offline. Running this target never alters the
+# tracked archive. Normal builds only unpack the small prepared examples.
+add_executable(PrepareModels EXCLUDE_FROM_ALL tests/PrepareModels.cpp)
+target_link_libraries(PrepareModels PRIVATE Images)
+add_custom_target(prepare_models
+    COMMAND $<TARGET_FILE:PrepareModels> "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh" "${CMAKE_CURRENT_BINARY_DIR}/prepared"
+    COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_BINARY_DIR}/prepared"
+        ${CMAKE_COMMAND} -E tar cf ../models.zip --format=zip studio.ply plane.ply
+            plane-0.bmp plane-1.bmp plane-2.bmp plane-3.bmp plane-4.bmp plane-5.bmp
+    DEPENDS PrepareModels USES_TERMINAL VERBATIM)
+
 # The IDE, command-line build and install tree all use the same assets.
+set(MODEL_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/scenes/models.zip")
+set(MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/models")
+file(MAKE_DIRECTORY "${MODEL_DIR}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MODEL_ARCHIVE}")
+execute_process(COMMAND ${CMAKE_COMMAND} -E tar xf "${MODEL_ARCHIVE}"
+    WORKING_DIRECTORY "${MODEL_DIR}" RESULT_VARIABLE model_status)
+if(NOT model_status STREQUAL "0")
+    message(FATAL_ERROR "Could not unpack the bundled Gaussian models from ${MODEL_ARCHIVE}")
+endif()
+set_property(TARGET PDESolver APPEND PROPERTY LINK_DEPENDS "${MODEL_ARCHIVE}")
 set(PDE_ASSETS
     spot_smooth.obj spot_texture.png spot-README.txt
     cube.obj
@@ -64,9 +85,17 @@ add_custom_command(TARGET PDESolver POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PDE_ASSETS} "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh/studio"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${MODEL_DIR}" "$<TARGET_FILE_DIR:PDESolver>/scenes/models"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${STUDIO_ASSETS} "$<TARGET_FILE_DIR:PDESolver>/scenes/mesh/studio"
     VERBATIM)
 # Optional repeated measurement target. Runs only when explicitly selected.
+add_executable(BenchmarkSolvers EXCLUDE_FROM_ALL tests/BenchmarkSolvers.cpp)
+target_link_libraries(BenchmarkSolvers PRIVATE Gaussians)
+set(BENCHMARK_WORKERS 6 CACHE STRING "CPU workers for the matched solver benchmark")
+add_custom_target(compare_solvers
+    COMMAND $<TARGET_FILE:BenchmarkSolvers> "${MODEL_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/solver-timings.csv"
+            ${BENCHMARK_WORKERS} 20
+    DEPENDS BenchmarkSolvers USES_TERMINAL VERBATIM)
 add_custom_target(compare_views
     COMMAND ${CMAKE_COMMAND} "-DSOLVER=$<TARGET_FILE:PDESolver>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/BenchmarkViews.cmake"
     DEPENDS PDESolver USES_TERMINAL VERBATIM)
@@ -75,6 +104,7 @@ set_property(TARGET PDESolver PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_F
 # Keep a movable installation self-contained, including dependency notices.
 install(TARGETS PDESolver RUNTIME DESTINATION .)
 install(FILES ${PDE_ASSETS} DESTINATION scenes/mesh)
+install(DIRECTORY "${MODEL_DIR}/" DESTINATION scenes/models)
 install(FILES ${STUDIO_ASSETS} DESTINATION scenes/mesh/studio)
 install(FILES glm/copying.txt DESTINATION licenses RENAME glm.txt)
 install(FILES source/display/OFL.txt DESTINATION licenses RENAME IBM-Plex.txt)
@@ -118,12 +148,17 @@ if(BUILD_TESTING)
     add_executable(GraphTests tests/TestGraph.cpp)
     target_link_libraries(GraphTests PRIVATE Gaussians)
     add_test(NAME graph_math COMMAND GraphTests)
+    add_executable(RGBTests tests/TestRGB.cpp)
+    target_link_libraries(RGBTests PRIVATE Gaussians)
+    add_test(NAME rgb_probes COMMAND RGBTests)
     add_executable(VariableTests tests/TestVariable.cpp)
     target_link_libraries(VariableTests PRIVATE Gaussians)
     add_test(NAME variable_math COMMAND VariableTests "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh/cube.obj")
     add_executable(ComparisonTests tests/TestComparison.cpp)
     target_link_libraries(ComparisonTests PRIVATE Images)
     add_test(NAME comparison_math COMMAND ComparisonTests "${STUDIO_DIR}")
+    add_test(NAME mesh_free_workflow COMMAND ${CMAKE_COMMAND}
+        "-DSOLVER=$<TARGET_FILE:PDESolver>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/TestMeshFree.cmake")
     add_test(NAME comparison_workflow COMMAND ${CMAKE_COMMAND}
         "-DSOLVER=$<TARGET_FILE:PDESolver>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/TestComparisonCLI.cmake")
     add_executable(GaussianIOTests tests/TestGaussianIO.cpp)

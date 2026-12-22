@@ -59,31 +59,41 @@ void RunRestoration(const Config& c, const GaussianScene& scene, bool interactiv
 
 // For both studio examples the reference views are first loaded after
 // the fit and both PDE solutions are complete. Neither solver sees them.
-void RunComparison(const Config& c, const SceneObject& object, bool interactive)
+void RunComparison(const Config& c, const SceneObject* object, bool interactive)
 {
 	using namespace GaussianCapture;
-	const auto& sampling = c.colors;
+	const auto& sampling = c.comparison;
 	const bool photos = c.IsStudio();
 	std::cout << (photos ? "Studio socket block | real T-LESS photographs" : "Propeller plane | synthetic ray references")
-	          << " | no added noise | " << c.comparisonSplats << " surface samples | CPU threads " << c.workers
-	          << "\nFitting splat colors..." << std::endl;
+	          << " | no added noise | CPU threads " << c.workers << '\n';
 	const auto start = std::chrono::steady_clock::now();
-	const auto train = photos ? LoadViews(c.mesh.parent_path() / "train.txt") :
-	                            PlaneViews(object, Split::TRAIN, c.workers);
-	if (train.size() != (photos ? 17u : 18u))
-		throw std::runtime_error("Incomplete training set. Check the bundled view list.");
-	const auto fit = Fit(object, c.comparisonSplats, train, c.workers);
+	Model fit;
+	std::vector<View> train;
+	if (object)
+	{
+		std::cout << "Fitting colors on " << c.comparisonSplats << " surface samples..." << std::endl;
+		train = photos ? LoadViews(c.mesh.parent_path() / "train.txt") : PlaneViews(*object, Split::TRAIN, c.workers);
+		if (train.size() != (photos ? 17u : 18u))
+			throw std::runtime_error("Incomplete training set. Check the bundled view list.");
+		fit = Fit(*object, c.comparisonSplats, train, c.workers);
+		std::cout << train.size() << " training views";
+	}
+	else
+	{
+		fit = LoadModel(c.FittedModel());
+		std::cout << "Mesh-free PLY input";
+	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::cout << train.size() << " training views | " << fit.scene.splats.size() << " observed splats | "
-	          << seconds << " s to prepare and fit\n"
+	std::cout << " | " << fit.scene.splats.size() << " observed splats | " << seconds << " s to prepare\n"
 	          << "Solving screened RGB with PCG and WoP | strength " << c.Strength()
-	          << " | " << sampling.walks << " walks per probe | seed " << sampling.seed << std::endl;
-	const auto colors = GaussianDenoise::Solve(fit.scene, c.Strength(), sampling, c.workers, fit.confidence);
-	std::cout << colors.probes << " probes | " << colors.paths << " paths | " << colors.reused << " reused exits\n"
+	          << " | " << sampling.walks << (sampling.walks == 1 ? " walk" : " walks") << " per launch probe | " << c.sweeps
+	          << " refinement sweeps | seed " << sampling.seed << std::endl;
+	const auto colors = GaussianDenoise::Solve(fit.scene, c.Strength(), sampling, c.workers, fit.confidence, c.sweeps);
+	std::cout << colors.probes << " launch probes | " << colors.paths << " paths | " << colors.reused << " reused estimates\n"
 	          << "Shared graph " << colors.graphSeconds << " s | PCG " << colors.referenceSeconds
 	          << " s | WoP " << colors.walkSeconds << " s\n";
 	const auto test = photos ? LoadViews(c.mesh.parent_path() / "test.txt") :
-	                           PlaneViews(object, Split::TEST, c.workers);
+	                  object ? PlaneViews(*object, Split::TEST, c.workers) : LoadPlaneTest(c.Models());
 	if (test.size() != 6) throw std::runtime_error("Expected six comparison views.");
 	for (const auto& view : test)
 		for (const auto& input : train)
@@ -102,6 +112,11 @@ void RunComparison(const Config& c, const SceneObject& object, bool interactive)
 void RunGaussian(Config& c, bool interactive)
 {
 	GaussianScene scene;
+	if (c.kind == COMPARE && c.comparisonSplats == 0)
+	{
+		RunComparison(c, nullptr, interactive);
+		return;
+	}
 	if (c.IsPLY())
 		scene = GaussianScene::LoadPLY(c.mesh);
 	else
@@ -118,7 +133,7 @@ void RunGaussian(Config& c, bool interactive)
 		object->SetMaterial(&material);
 		if (c.kind == COMPARE)
 		{
-			RunComparison(c, *object, interactive);
+			RunComparison(c, object, interactive);
 			return;
 		}
 		scene = GaussianScene::FromMesh(*object, c.SplatCount(), c.workers);

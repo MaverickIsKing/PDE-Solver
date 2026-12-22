@@ -33,6 +33,9 @@ files contain the entire subset needed to run this example offline.
   views for the reported comparison. Only training views enter the fit
   and the visibility weights. The normal run never reads validation images.
 
-The Gaussian ellipses and fitted colors are reconstructed locally. The
-source dataset contains no trained Gaussian model. Scores evaluate new
-views with known object geometry and poses.
+The bundled `studio.ply` in [models.zip](../../models.zip) is a derived
+model built locally from the attributed CAD geometry and 17 training
+photographs. It contains fitted colors, geometry and training confidence.
+The original dataset supplies no trained Gaussian model. Scores evaluate
+new views with known geometry and poses. The CMake target `prepare_models`
+rebuilds it offline.

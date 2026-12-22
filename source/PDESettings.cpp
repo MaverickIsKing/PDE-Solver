@@ -41,7 +41,9 @@ Gaussian splatting:
   --case gaussian-volume      Spatially varying PDE in a padded box, 32 walks, normalized epsilon
   --case compare              Original, PCG and WoP versus six reference views, no added noise
                               --mesh studio (real photos) or plane (ray reference)
-                              Fixed cameras, 380 px, 1024 to 100000 splats (90000), 64 walks per probe
+                              Fixed cameras, 380 px, 1 walk per launch probe
+                              --splats 0 loads bundled PLYs (default), 1024 to 100000 refits on an OBJ
+  --sweeps N                  RGB refinement after walks in case 11 (8). Zero runs pure WoP
   --case restore              Screened RGB graph PDE, 64 WoP walks and 32768 splats
   --noise S                   Case 10 RGB noise, 0 to 0.5 (default 0.16, zero for studio, plane and PLY)
   --strength L                Positive smoothing. Scales with noise variance up to 3 (0.35 without noise)
@@ -137,7 +139,9 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 			file = c.meshDirectory / "studio" / "socket.obj";
 		else if (value == "5" || value == "plane")
 			file = c.meshDirectory / "plane.obj";
-		if (!fs::is_regular_file(file))
+		const bool model = (file == c.meshDirectory / "studio" / "socket.obj" && fs::is_regular_file(c.Models() / "studio.ply")) ||
+		                   (file == c.meshDirectory / "plane.obj" && fs::is_regular_file(c.Models() / "plane.ply"));
+		if (!model && !fs::is_regular_file(file))
 			throw std::invalid_argument("Cannot find mesh file " + file.string());
 		if (c.mesh != file)
 			SelectMesh(c, file);
@@ -277,11 +281,17 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 	else if (key == "--splats")
 	{
 		const int count = ParseInteger<int>(value);
-		if (c.kind == COMPARE && (count < 1024 || count > 100000))
-			throw std::invalid_argument("Choose 1024 to 100000 splats for the view comparison.");
-		if (count < 1 || count > 1000000)
+		if (c.kind == COMPARE && count != 0 && (count < 1024 || count > 100000))
+			throw std::invalid_argument("Use 0 for fitted splats or 1024 to 100000 samples for a new fit.");
+		if (c.kind != COMPARE && (count < 1 || count > 1000000))
 			throw std::invalid_argument("Choose 1 to 1000000 surface Gaussians.");
 		c.SplatCount() = count;
+	}
+	else if (key == "--sweeps")
+	{
+		const int count = ParseInteger<int>(value);
+		if (count < 0 || count > 4096) throw std::invalid_argument("Use 0 to 4096 refinement sweeps.");
+		c.sweeps = count;
 	}
 	else if (key == "--source")
 	{
@@ -389,7 +399,10 @@ bool WouldReplaceInput(const Config& c)
 					return true;
 			}
 		}
-		if (fs::equivalent(c.mesh, path) ||
+		if (c.kind == COMPARE && fs::is_directory(c.Models()))
+			for (const auto& asset : fs::directory_iterator(c.Models()))
+				if (fs::equivalent(asset.path(), path)) return true;
+		if ((fs::exists(c.mesh) && fs::equivalent(c.mesh, path)) ||
 		    (c.GaussianCase() && !c.texture.empty() && fs::exists(c.texture) && fs::equivalent(c.texture, path)))
 			return true;
 	}
@@ -435,6 +448,7 @@ bool ParseArguments(Config& c, int argc, char** argv)
 		    (key == "--slice" && c.GaussianCase()) ||
 		    (key == "--epsilon" && c.GraphCase()) ||
 		    (key == "--noise" && c.kind != RESTORE) ||
+		    (key == "--sweeps" && c.kind != COMPARE) ||
 		    (key == "--strength" && c.kind != RESTORE && c.kind != COMPARE) ||
 		    ((key == "--source" || key == "--radius") && c.kind != GAUSSIAN) ||
 		    (key == "--variation" && c.kind != GAUSSIAN_VOLUME) ||

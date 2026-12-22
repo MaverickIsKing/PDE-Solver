@@ -15,6 +15,7 @@ struct View
 constexpr int SIZE = 380;
 enum class Split { TRAIN, TEST };
 std::vector<View> PlaneViews(const SceneObject& object, Split split, unsigned workers);
+std::vector<View> LoadPlaneTest(const std::filesystem::path& directory);
 std::vector<View> LoadViews(const std::filesystem::path& manifest);
 
 struct Model
@@ -22,6 +23,9 @@ struct Model
 	GaussianScene scene;
 	std::vector<double> confidence; // Relative training visibility in splat order.
 };
+
+// Direct splat input has no dependency on a triangle mesh or training set.
+Model LoadModel(const std::filesystem::path& file);
 
 // Fit view-independent splat colors using only the supplied training set.
 // Keep evaluation images out of both the fit and the later diffusion step.

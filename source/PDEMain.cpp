@@ -24,7 +24,7 @@ try
 	Config c;
 	const fs::path meshes = "scenes/mesh";
 	c.meshDirectory = fs::absolute(argv[0]).parent_path() / meshes;
-	if (!fs::is_regular_file(c.meshDirectory / "spot_smooth.obj"))
+	if (!fs::is_regular_file(c.meshDirectory / "spot_smooth.obj") && !fs::is_regular_file(c.Models() / "studio.ply"))
 		c.meshDirectory = meshes;
 	SelectMesh(c, c.meshDirectory / "spot_smooth.obj");
 
