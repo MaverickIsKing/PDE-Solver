@@ -27,7 +27,8 @@ if(EXISTS "${work}/field.csv" OR EXISTS "${work}/field.bmp")
     message(FATAL_ERROR "Cancelled setup produced output")
 endif()
 
-string(REPEAT "\n" 9 defaults)
+string(REPEAT "\n" 8 options)
+set(defaults "1\n${options}")
 run_session("${defaults}\n\n")
 if(NOT transcript MATCHES "RMSE .*mean absolute error .*max absolute error" OR NOT transcript MATCHES "No files saved"
    OR transcript MATCHES "Output prefix" OR EXISTS "${work}/field.csv" OR EXISTS "${work}/field.bmp")

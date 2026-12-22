@@ -1,76 +1,65 @@
-# When does Walk on Probes pay off?
+# Local color editing with Walk on Probes
 
-**Use it when you need a few values from an existing graph.** For 128 queries spread over each scene, pure Walk on Probes (WoP) was **6.4× faster on the studio part and 14.1× faster on the plane** than our multithreaded, full-graph preconditioned conjugate gradient (PCG) solver. Both methods met the same RGB error limit. At 4,096 queries PCG won on both. A full PCG solve can answer subsequent queries for the same right-hand side by lookup.
+A brush movement changes a small set of splat colors. A solver that computes the entire model would revisit roughly 90,000 splats each time. Here the [brush](../source/GaussianBrush.cpp) requests values only at the affected splats. Walks can cross the selection boundary and sample the full graph. Only the selected base colors change.
 
-These are CPU solve times. Constructing the same graph once took **205 ms** and **173 ms**, respectively, in this run. Counting that setup, the 128-point savings fall to about **3.5%** and **5.6%**. Loading, display, image scoring and rendering are separate. For visual quality see the [held-out views](Comparison.md).
+![The editor shows the original studio part and the same part with blue and red markings around two sockets](brush-studio.png)
 
-## What the papers support
+## Paint a stroke
 
-- A walk reaching an intermediate location still has useful information about the solution there. Huang, Zhu, Fang and Liu place fixed spherical probes and reconstruct nearby values from the exits. Comparing their full estimator with launch samples alone, the relative mean squared error at equal time fell by **14.5×** for Lock at about 30 seconds and **4.4×** for Gear at about 122 seconds. Their comparison concerns sample reuse in continuous problems. Their tables do not measure a speedup over PCG. Keeping path history also costs memory. [Original WoP paper, tables 1–2 and sections 5–6](https://t7imal.github.io/projects/2026wop/paper.pdf#page=8)
-- Selective evaluation and parallel sampling are useful even without probe reuse. A local cache can also spread information between neighboring estimates. [Monte Carlo Geometry Processing](https://www.cs.cmu.edu/~kmcrane/Projects/MonteCarloGeometryProcessing/), [Boundary Value Caching for Walk on Spheres](https://research.nvidia.com/publication/2023-08_boundary-value-caching-walk-spheres)
-- The [variable-coefficient paper](https://arxiv.org/abs/2201.13240) develops a continuous PDE approach using volumetric sampling. Case 9 explores that approach. [GaussPDE](https://arxiv.org/abs/2609.27264) instead builds a computational domain on active splats and evolves a scalar field. Case 11 adapts this graph to **RGB regularization**. Its edge probes, confidence weights, cache and refinement are project-specific.
+Run **PDESolver** without arguments. Accept **5** for the [plane](../scenes/mesh/plane-README.txt) or choose **4** for the [studio part](../scenes/mesh/studio/README.md), then accept **edit**. Scroll over the right view to change the radius. Drag there to paint. The left view stays unpainted. Drag on the left to inspect both views from the same angle.
 
-**Mesh-free here means no triangles at run time.** Both solvers read the same fitted Gaussian PLY, use its per-splat training confidence and build the same weighted graph. Neither requires a surface mesh to evaluate the PDE. The original meshes were used to prepare these examples. This experiment still discretizes the field on splats.
+The model comes directly from a 3DGS PLY. The bundled splats were fitted offline with known geometry. Editing needs no triangles, source photos, training process or internet access. It uses a discrete neighborhood graph. Custom PLYs can omit the training confidence and use uniform fidelity.
 
-## Matched accuracy
+## What the solver does
 
-An Apple M1 ran the Release build with Apple Clang 21 and six CPU workers. Both methods use [the renderer-style work queue](../source/PDEThreads.h). All scene data is local. The [benchmark](../tests/BenchmarkSolvers.cpp) only reads the two fitted PLYs.
+1. **Pick the visible surface.** For each camera, the [renderer](../source/GaussianRenderer.cpp) records the pixel with the largest front-to-back contribution $T\alpha$ for each active Gaussian. It excludes peaks below 0.02. An index of 16 × 16 pixel bins lets the brush find visible peaks along the whole pointer segment.
+2. **Form a local color change.** The requested change $d_i$ points from the current base color to the chosen hue shaded by the original luminance. The brush fades the outer 35% of its radius. Outside the selection $d_i=0$. Each movement supplies a fresh right-hand side, so looking up the previous solution would give stale colors.
+3. **Estimate the change.** The screened graph equation is $(M+0.35L)u=Md$, where $M$ measures observation confidence and $L$ is the edge-aware graph Laplacian built from the original appearance. [QueryRGB](../source/GaussianRGB.cpp) starts 128 walks per selected, connected splat. Each walk handles RGB together. Two-node probes sum internal bounces analytically, and later walks can reuse completed estimates. Workers follow the [renderer’s CPU loop](../source/PDEThreads.h). The live editor runs pure graph WoP, with no global refinement or PCG.
+4. **Update the image.** Add $u_i$ only to selected splats. Keep geometry, opacity and directional harmonics unchanged. Recompose every tile touched by their footprints. A footprint can extend past the cursor, particularly on coarse models. The [tests](../tests/TestBrush.cpp) check pixel equality against a full redraw, hidden layers, undo and camera changes.
 
-1. Solve $(M+0.35L)x=My$ to relative residual $10^{-11}$ per channel using [scalar PCG](../source/GaussianGraph.cpp). Check the converged [packed RGB implementation](../source/GaussianRGB.cpp) against it. The reference stays outside the timings and never contributes a color to a walk.
-2. Score root mean squared error across the **requested splats and three RGB channels** before clamping or rendering. The limits are **0.012936** for the studio part and **0.007618** for the plane, based on the best of five seeds in the earlier 64-walk comparison. The tighter full test uses **0.001** for both. Equal thresholds allow different achieved errors.
-3. Select the first PCG iteration count that meets each limit, including zero if the input already suffices. PCG processes all rows in parallel, traverses the graph once for all three channels, and uses separate channel coefficients. The baseline is global PCG. A restricted-domain solver or a previously cached PCG solution could change the result.
-4. Use pilot seeds to select a fixed walk and sweep budget for each workload, then evaluate separate timed seeds. The 1,024 and 4,096 point surveys use 96 walks per query because their pooled errors varied less across seeds. Warm up both methods, then alternate their order in **20 paired runs** with seeds **1001–1020**. Time the entire solve including any cache, thread launches and refinement. Both methods receive the same input and prepared graph. Query selection, budget calibration and validation are excluded for both. Times below are medians. Every listed stochastic run met its error limit.
+The guide stays fixed through a session. The renderer rebuilds visibility when the camera moves. **Z** undoes one whole drag, including overlapping segments. **Esc** returns to the terminal. Saving is optional. It exports the current view as a BMP and the edited model as a PLY, preserving training confidence where supplied.
 
-### Pure WoP on requested rows
+## How fast is a brush update?
 
-The survey takes one midpoint per equal interval of the spatial k-d tree order. The brush selects the 128 nearest centers to the middle of the bounding box. Both use geometry alone. There is no global refinement in these rows.
+Apple M1, Apple Clang 21, Release, six CPU workers. The table compares one implementation of local WoP against full-graph, Jacobi-preconditioned conjugate gradient (PCG) on the same graph, input and requested colors. Times are median milliseconds per pointer event. Speedups use unrounded medians.
 
-| Model | Requested rows | Walks per row | PCG steps | PCG ms | WoP ms | PCG RMSE | Worst WoP RMSE |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Studio | 128 scattered | 128 | 8 | 8.86 | 1.38 | 0.010603 | 0.010362 |
-| Plane | 128 scattered | 128 | 8 | 11.11 | 0.79 | 0.006251 | 0.006447 |
-| Studio | 1,024 scattered | 96 | 7 | 8.18 | 6.81 | 0.011733 | 0.011384 |
-| Plane | 1,024 scattered | 96 | 6 | 8.14 | 4.17 | 0.007529 | 0.006491 |
-| Studio | 4,096 scattered | 96 | 7 | 7.95 | 26.01 | 0.011584 | 0.010861 |
-| Plane | 4,096 scattered | 96 | 7 | 9.80 | 15.77 | 0.006337 | 0.006342 |
-| Studio | 128 brush | 128 | 1 | 1.74 | 0.34 | 0.002536 | 0.001991 |
-| Plane | 128 brush | 320 | 11 | 14.64 | 3.59 | 0.007374 | 0.006077 |
+| Scene | Selected splats | WoP | Full PCG | Solve speedup | WoP with selection and redraw | 95th percentile with redraw |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Studio part | 123–289 | 1.226 | 4.923 | **4.01×** | 1.316 | 1.543 |
+| Plane | 44–423 | 0.547 | 1.723 | **3.15×** | 0.671 | 0.784 |
 
-The plane brush sits in an area where paths are relatively long. About 44% reached an already estimated row. At the same walk count, caching reduced median solve time from 5.45 to 3.59 ms and mean RMSE from 0.00677 to 0.00550. On the studio brush only 14% reused a row. The extra synchronization increased time from 0.18 to 0.34 ms. Widely separated queries mostly benefit from avoiding work elsewhere.
+The shared graph, initial camera, visibility index and first image took **248 ms** on the studio part and **203 ms** on the plane after loading the PLY. These are one-time setup costs. The editor timing covers the brush call through pixel updates and excludes window presentation, file I/O and undo.
 
-### Full-scene results
+| Scene | Worst WoP RMSE | Worst PCG RMSE | PCG iterations per event |
+| --- | ---: | ---: | ---: |
+| Studio part | 0.005488 | 0.007288 | 3, 4, 6, 5, 4, 3, 4 |
+| Plane | 0.001641 | 0.002787 | 1, 1, 1, 1, 1, 1, 1 |
 
-| Model | Estimator | Walks × rows | Sweeps | PCG steps | PCG ms | Estimator ms | PCG RMSE | Worst estimator RMSE |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Studio | Pure WoP | 40 × 89,729 | 0 | 7 | 8.06 | 75.59 | 0.011710 | 0.010881 |
-| Plane | Pure WoP | 48 × 89,913 | 0 | 7 | 8.09 | 62.67 | 0.006478 | 0.006167 |
-| Studio | Default hybrid | 1 × 89,729 | 8 | 7 | 7.90 | 8.64 | 0.011710 | 0.010979 |
-| Plane | Default hybrid | 1 × 89,913 | 8 | 7 | 7.94 | 7.50 | 0.006478 | 0.006487 |
-| Studio | Tighter hybrid | 1 × 89,729 | 21 | 17 | 18.81 | 17.12 | 0.000951 | 0.000879 |
-| Plane | Tighter hybrid | 1 × 89,913 | 18 | 15 | 17.02 | 15.19 | 0.000944 | 0.000805 |
+Every pair met **2/255 (0.007843)** RGB RMSE against an independent converged per-channel solve. This measures numerical accuracy of the requested changes before clamping. It says nothing about the artistic quality of a stroke. The [held-out camera test](Comparison.md) answers a separate question about the original rendering.
 
-The default hybrid was faster in 4 of 20 studio pairs and 13 of 20 plane pairs. The tighter hybrid won 18 and 20 pairs. Small differences depend on CPU scheduling. **Refinement alone** from the original colors also passed the default limits in 5.32 and 5.06 ms. The dense results do not establish a unique Monte Carlo advantage. In the sparse tests pure WoP answers only the requested rows.
+The advantage comes from evaluating a small request on a graph that is already available. For full-model pure walks, PCG won the earlier comparison preserved in Git commit `135409b`. A PCG implementation specialized for local changes could narrow or reverse this difference. The benchmark makes no comparison to such an implementation.
 
-With one CPU worker the 128 scattered queries took 6.87 ms and 3.01 ms versus PCG's 23.51 ms and 20.08 ms. The full default hybrid took 27.46 ms and 22.18 ms versus PCG's 20.54 ms and 17.83 ms. The one-worker check uses the first six seeds. The [paired measurements](solver-timings.csv) include the controls without reuse and without walks.
+### Reproduce the measurement
 
-## Run it
+The [benchmark](../tests/BenchmarkBrush.cpp) uses a press and six evenly spaced drag events over each 512 × 512 image, with coordinates measured from the top left. The red studio stroke goes from (268, 330) to (267, 397) at radius 16. The red stripe across the near wing goes from (230, 356) to (332, 315) at radius 10. The screenshots show additional example strokes.
 
-In CMake Tools, build **compare_solvers** in Release. It prints the matched budgets, medians, worst errors and pass flags, then writes `solver-timings.csv` in the build directory. Change `BENCHMARK_WORKERS` at configure time to select a different budget. The optional `BenchmarkSolvers` executable accepts the model directory, CSV path, worker count and trial count in that order.
+For each event, replay the stroke with seed 1 and freeze its input before comparing the two solvers. Select the first global PCG iteration count meeting the limit, checking the input first. After warmup, alternate solver order over 20 trials with WoP seeds 1001–1020. Exclude accuracy checks and PCG budget selection. Time complete seed-1 editor updates separately over 20 replays. The [280 paired records](brush-timings.csv) include both measurements.
 
 ```sh
-cmake --build build --config Release --target compare_solvers
+cmake --preset verify
+cmake --build --preset verify --target compare_brush
 ```
 
-For a local edit or measurement, call `QueryRGB` with graph indices. Map through `GetNodes()[i].splat` to reach the original model. The returned estimates follow the requested order, including duplicates.
+In CMake Tools, choose **verify** then build **compare_brush**. The target writes `build/verify/brush-timings.csv`. Set `BENCHMARK_WORKERS` to change the worker count. For CMake 3.16–3.20, configure a separate Release directory using `-DBUILD_TESTING=ON` and build the same target there.
 
-```cpp
-GaussianGraph graph(scene, workers, GaussianGraph::Guidance::RESTORATION, confidence);
-GaussianGraph::RGB input;
-for (const auto& node : graph.GetNodes())
-    input.emplace_back(scene.splats[node.splat].BaseColor());
+To make a headless single dab, use the application directly. The four swatches use numbers 1 through 4.
 
-const PDESolver::Options options{PDESolver::WALK_ON_PROBES, 128, 0.0005, 1};
-const auto result = graph.QueryRGB(input, 0.35, options, selectedRows, workers);
+```sh
+./build/PDESolver --case edit --mesh plane --brush 276,330,10 --color 1 --out results/wing
 ```
 
-The graph incorporates the observed colors. Rebuild it if the guides, geometry or confidence change. Changing only the requested indices requires no rebuild. The [algorithm notes](Gaussian.md#edge-probes-for-calibrated-color) describe the pair inverse and optional refinement.
+## Relation to the papers
+
+[Huang, Zhu, Fang and Liu](https://t7imal.github.io/projects/2026wop/paper.pdf#page=8) use probes to recover information from intermediate walk locations. Their equal-time comparison isolates the benefit of reusing samples in continuous problems. The speedups above are measurements of this project's [discrete two-node probes](Gaussian.md#edge-probes-for-calibrated-color).
+
+[Monte Carlo Geometry Processing](https://www.cs.cmu.edu/~kmcrane/Projects/MonteCarloGeometryProcessing/) describes evaluating solutions where they are needed. [Boundary Value Caching](https://research.nvidia.com/publication/2023-08_boundary-value-caching-walk-spheres) explores sharing estimates across nearby queries. [GaussPDE](https://arxiv.org/abs/2609.27264) motivates the splat graph. The local RGB brush and its visibility rule are specific to this project.

@@ -1,4 +1,5 @@
 #include "PDESettings.h"
+#include "GaussianCapture.h"
 #include <charconv>
 #include <sstream>
 #include <stdexcept>
@@ -12,6 +13,7 @@ void PrintHelp()
 
 Launch PDESolver without arguments for guided setup. Press Enter at each
 prompt to accept the value in brackets, or type Q to quit.
+Press Enter twice to paint the plane. Choose 4 for the studio part.
 Enter skips saving at the interactive save prompt. MiniFB still displays
 the field in a terminal when enabled. Press Esc to return.
 Scripted runs and redirected input skip the window.
@@ -19,7 +21,7 @@ Scripted runs and redirected input skip the window.
 For scripted runs:
   --mesh FILE                 spot (default), cube, blub, studio, plane, OBJ or 3DGS PLY
   --method wos|wop            Heat defaults to wos, other cases wop. Graph supports wop only
-  --case harmonic|poisson|constant|screened|advection|anisotropic|heat|gaussian|gaussian-volume|restore|compare
+  --case edit|harmonic|poisson|constant|screened|advection|anisotropic|heat|gaussian|gaussian-volume|restore|compare
   --absorption A              Screened Poisson strength, positive (4)
   --drift B                   Advection along Z, signed Peclet number (2)
   --diffusion D               Anisotropic Y/X diffusivity ratio, positive (4)
@@ -34,6 +36,11 @@ For scripted runs:
   --threads N                 CPU threads, from 1 to the hardware thread count (default: all)
   --save yes|no               Save results, final frame for heat (yes for scripted runs)
   --out PREFIX                Write PREFIX.csv and PREFIX.bmp (field), plus .ply for splats
+
+Local color edit (plane, studio or a 3DGS PLY):
+  --case edit                 Paint one dab without a window. Plane by default, 128 walks per splat
+  --brush X,Y,R               Center and radius on a 512 px view (256,256,16), radius 1 to 64
+  --color N                   1 red, 2 blue, 3 gold, 4 green. The edit saves a BMP and PLY only
 
 Gaussian splatting:
   --case gaussian             Graph heat with WoP vs implicit Euler. Default for PLY
@@ -56,7 +63,7 @@ Gaussian splatting:
   --up AXIS                   World up x, y, z, -x, -y or -z (y). U cycles in the preview
   --yaw DEGREES               Orbit from +X (Spot -40, Blub 35, plane 143, studio 130, other 20)
   --pitch DEGREES             Elevation from -89 to 89 (Spot/Blub 8, plane 29, studio 40, other 12)
-  --zoom Z                    Camera zoom from 0.1 to 3 (1)
+  --zoom Z                    Camera zoom from 0.1 to 3 (plane 1.34, studio 0.95, other 1)
 )";
 }
 
@@ -118,8 +125,8 @@ void SelectMesh(Config& c, const fs::path& file)
 	c.texture = c.sampleTexture;
 	c.clownfish = c.IsBlub();
 	if (c.clownfish) c.camera = {35, 8, 1};
-	else if (c.IsPlane()) c.camera = {143, 29, 1.03};
-	else if (c.IsStudio()) c.camera = {130, 40, 0.95, 3};
+	else if (c.IsPlane()) c.camera = GaussianCapture::PLANE_CAMERA;
+	else if (c.IsStudio()) c.camera = GaussianCapture::STUDIO_CAMERA;
 	else if (!c.sampleTexture.empty()) c.camera = {-40, 8, 1};
 }
 
@@ -275,8 +282,29 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 			c.kind = RESTORE;
 		else if (value == "11" || value == "compare")
 			c.kind = COMPARE;
+		else if (value == "edit")
+			c.kind = EDIT;
 		else
-			throw std::invalid_argument("Choose a problem from 1 to 11.");
+			throw std::invalid_argument("Choose edit or one of the listed problem numbers.");
+	}
+	else if (key == "--brush")
+	{
+		int x, y, radius;
+		char a, b;
+		std::istringstream in(value);
+		if (!(in >> x >> a >> y >> b >> radius) || a != ',' || b != ',' || !(in >> std::ws).eof() ||
+		    x < 0 || x >= BrushStroke::SIDE || y < 0 || y >= BrushStroke::SIDE ||
+		    radius < 1 || radius > BrushStroke::MAX_RADIUS)
+			throw std::invalid_argument("Use X,Y,R with pixel coordinates 0 to 511 and radius 1 to 64.");
+		c.dab.x0 = c.dab.x = x;
+		c.dab.y0 = c.dab.y = y;
+		c.dab.radius = radius;
+	}
+	else if (key == "--color")
+	{
+		const int index = ParseInteger<int>(value);
+		if (index < 1 || index > 4) throw std::invalid_argument("Choose a brush color from 1 to 4.");
+		c.dab.color = BrushStroke::PALETTE[index - 1];
 	}
 	else if (key == "--splats")
 	{
@@ -387,9 +415,10 @@ bool WouldReplaceInput(const Config& c)
 	for (const char* ext : {".csv", ".bmp", ".ply"})
 	{
 		if (!c.GaussianCase() && std::string_view(ext) == ".ply") continue;
+		if (c.kind == EDIT && std::string_view(ext) == ".csv") continue;
 		const auto path = c.out.string() + ext;
 		if (!fs::exists(path)) continue;
-		if (c.kind == COMPARE && c.IsStudio())
+		if ((c.kind == COMPARE || c.kind == EDIT) && c.IsStudio() && fs::is_directory(c.mesh.parent_path()))
 		{
 			// Protect the calibration files and photos even through hard links.
 			for (const auto& asset : fs::directory_iterator(c.mesh.parent_path()))
@@ -399,7 +428,7 @@ bool WouldReplaceInput(const Config& c)
 					return true;
 			}
 		}
-		if (c.kind == COMPARE && fs::is_directory(c.Models()))
+		if ((c.kind == COMPARE || c.kind == EDIT) && fs::is_directory(c.Models()))
 			for (const auto& asset : fs::directory_iterator(c.Models()))
 				if (fs::equivalent(asset.path(), path)) return true;
 		if ((fs::exists(c.mesh) && fs::equivalent(c.mesh, path)) ||
@@ -427,7 +456,10 @@ bool ParseArguments(Config& c, int argc, char** argv)
 		if (key == "--case" || key == "--mesh")
 			SetOption(c, key, argv[i + 1]);
 	}
-	if (!explicitCase && (c.IsStudio() || c.IsPlane())) c.kind = COMPARE;
+	if (!explicitCase && (c.IsStudio() || c.IsPlane())) c.kind = EDIT;
+	if (c.kind == EDIT && !explicitMesh) SetOption(c, "--mesh", "plane");
+	if (c.kind == EDIT && !(c.IsStudio() || c.IsPlane() || c.IsPLY()))
+		throw std::invalid_argument("Use --mesh studio, plane or a 3DGS PLY for editing.");
 	if (c.kind == COMPARE && !explicitMesh) SetOption(c, "--mesh", "studio");
 	if (c.kind == COMPARE && !(c.IsStudio() || c.IsPlane()))
 		throw std::invalid_argument("Use --mesh studio or --mesh plane for calibrated comparisons.");
@@ -443,6 +475,8 @@ bool ParseArguments(Config& c, int argc, char** argv)
 		const bool camera = key == "--up" || key == "--yaw" || key == "--pitch" || key == "--zoom";
 		if ((heatOption && c.kind != HEAT && c.kind != GAUSSIAN) ||
 		    (camera && !c.GaussianCase()) ||
+		    (c.kind == EDIT && (key == "--size" || key == "--texture" || key == "--splats")) ||
+		    ((key == "--color" || key == "--brush") && c.kind != EDIT) ||
 		    (c.kind == COMPARE && (camera || key == "--size" || key == "--texture")) ||
 		    ((key == "--splats" || key == "--texture") && (!c.GaussianCase() || c.IsPLY())) ||
 		    (key == "--slice" && c.GaussianCase()) ||

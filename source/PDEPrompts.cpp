@@ -1,4 +1,5 @@
 #include "PDESettings.h"
+#include "PDEPreview.h"
 #include <sstream>
 #include <stdexcept>
 
@@ -77,20 +78,19 @@ bool AskMesh(Config& c)
 		current = "3 Blub";
 	else if (c.IsStudio()) current = "4 Studio";
 	else if (c.IsPlane()) current = "5 Plane";
-	if (!Ask(c, "--mesh", "Mesh", current,
-	         "Choose a sample, paste an OBJ path, or load a trained 3DGS PLY for cases 8 to 10.\n"
-	         "1  Spot (cow)    2  Cube (simple test)    3  Blub (fish)\n"
-	         "4  Studio socket block (real photos)    5  Propeller plane (custom model)"))
+	if (!Ask(c, "--mesh", "Model", current,
+	         "Local color edit    5  Propeller plane    4  Studio part    or paste a 3DGS PLY path\n"
+	         "Mesh PDEs           1  Spot               2  Cube           3  Blub    or paste an OBJ path"))
 		return false;
 	// A slice from the last mesh might lie outside the new one.
 	if (c.mesh != oldMesh)
 	{
 		c.slice.reset();
 		c.source.reset();
-		if (c.IsStudio() || c.IsPlane())
-			c.kind = COMPARE;
-		else if (c.kind == COMPARE || (c.IsPLY() && !c.GaussianCase()))
-			c.kind = GAUSSIAN;
+		if (c.IsStudio() || c.IsPlane() || c.IsPLY())
+			c.kind = EDIT;
+		else if (c.kind == COMPARE || c.kind == EDIT)
+			c.kind = HARMONIC;
 	}
 	return true;
 }
@@ -98,13 +98,21 @@ bool AskMesh(Config& c)
 bool OutputExists(const Config& c)
 {
 	const auto prefix = c.out.string();
-	return fs::exists(prefix + ".csv") || fs::exists(prefix + ".bmp") ||
+	return (c.kind != EDIT && fs::exists(prefix + ".csv")) || fs::exists(prefix + ".bmp") ||
 	       (c.GaussianCase() && fs::exists(prefix + ".ply"));
 }
 
 bool AskProblem(Config& c)
 {
-	return Ask(c, "--case", "Problem", std::to_string(int(c.kind) + 1) + " " + problems[c.kind],
+	const auto current = c.kind == EDIT ? std::string("edit") : std::to_string(int(c.kind) + 1) + " " + problems[c.kind];
+	if (c.IsStudio() || c.IsPlane() || c.IsPLY())
+		return Ask(c, "--case", "Problem", current,
+		           std::string(PDEPreview::Available() ?
+		               "Choose edit to paint on the right. Press Esc when finished.\n" :
+		               "Without a window, edit paints one sample at the center of the image.\n") +
+		           "Other tools    8  Graph heat    9  Volume    10  Restore" +
+		           (c.IsPLY() ? "" : "    11  Camera check"));
+	return Ask(c, "--case", "Problem", current,
 	         "1  Harmonic solves Laplace's equation with no internal source.\n"
 	         "2  Poisson adds a uniform source of 3.\n"
 	         "3  Constant checks that the solution stays at 1 everywhere.\n"
@@ -112,11 +120,8 @@ bool AskProblem(Config& c)
 	         "5  Advection-diffusion transports the field along the Z axis.\n"
 	         "6  Anisotropic diffusion changes how fast the field spreads along Y.\n"
 	         "7  Heat equation follows a hot spot as it diffuses over time.\n"
-	         "8  Gaussian graph heat spreads on the splats with WoP. Compare to implicit Euler.\n"
-	         "9  Gaussian volume samples a variable-coefficient PDE at the splat centers.\n"
-	         "10 Restore splat colors with WoP. Optionally add noise to measure improvement.\n"
-	         "11 Compare original splats, PCG and WoP on six views of mesh 4 or 5. No added noise.\n"
-	         "Cases 1-7 need a closed OBJ. Cases 8-10 accept OBJ surfaces or 3DGS PLY.");
+	         "For surfaces    8  Graph heat    9  Gaussian volume    10  Color restoration.\n"
+	         "Cases 1-7 need a closed OBJ.");
 }
 
 bool AskMethod(Config& c)
@@ -282,8 +287,14 @@ bool AskSamplingAndSave(Config& c)
 	if (!Ask(c, "--threads", "CPU threads", c.workers,
 	         "Use 1 to run serially or up to " + std::to_string(numThreads) + " to run walks in parallel."))
 		return false;
-	// Saving is opt-in for each solve, even when reusing the last settings.
-	const auto save = AskYesNo(c.kind == COMPARE ?
+	return AskSave(c);
+}
+
+// For local painting, wait until the user sees the result before asking.
+bool AskSave(Config& c)
+{
+	const auto save = AskYesNo(c.kind == EDIT ?
+	    "\nSave the edited BMP and 3DGS PLY? Press Enter to skip saving." : c.kind == COMPARE ?
 	    "\nSave the comparison BMP, scores CSV and WoP PLY? Press Enter to skip saving." : c.GaussianCase() ?
 	    "\nSave the final BMP, CSV and recolored 3DGS PLY? Press Enter to skip saving." : c.kind == HEAT ?
 	    "\nSave the final heat frame as BMP and CSV? Press Enter to skip saving." :
@@ -294,6 +305,7 @@ bool AskSamplingAndSave(Config& c)
 	if (!c.saveFiles)
 		return true;
 	while (Ask(c, "--out", "Output prefix", c.out.string(),
+	           c.kind == EDIT ? "Use a new name without an extension for the image and edited model." :
 	           c.GaussianCase() ? "Enter a name without an extension for the image, samples and 3D model." :
 	           "Enter a name without an extension. For example, results/spot creates\n"
 	           "results/spot.bmp (field image) and results/spot.csv (samples and errors)."))

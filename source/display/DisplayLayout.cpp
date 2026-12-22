@@ -45,6 +45,60 @@ void Triangle(Canvas& canvas, int x, int y, int direction, uint32_t color)
 }
 } // namespace
 
+void Display::DrawEditor()
+{
+	auto& c = mCanvas;
+	const int y = HEADER / 2;
+	c.Fill(0, 0, WIDTH, HEADER, BAR);
+	c.Fill(0, HEADER - 1, WIDTH, 1, LINE);
+	c.Text(MARGIN, y, mSource.title, Canvas::TITLE, WHITE);
+	c.Text(219, y, "WoP", VALUE, MUTED);
+	c.Fill(PALETTE_X - 24, y - 10, 1, 20, LINE);
+	for (int i = 0; i < 4; ++i)
+	{
+		const int x = PALETTE_X + i * SWATCH;
+		const bool hover = int(mHover) == int(Action::First) + i;
+		c.Fill(x + 6, y - 11, 28, 22, BrushStroke::PALETTE[i]);
+		if (i == mColor || hover) Outline(c, x + 2, y - 15, 36, 30, i == mColor ? WHITE : MUTED);
+	}
+	c.Text(PALETTE_X + 4 * SWATCH + 12, y, std::to_string(mRadius) + " px", VALUE, WHITE);
+	c.Text(657, y, mSource.score(0), VALUE, WHITE);
+	c.Fill(WIDTH - 110, y - 17, 92, 34, mHover == Action::Undo ? HOVER : BUTTON);
+	c.Text(WIDTH - 96, y, "Z   Undo", LABEL, WHITE);
+
+	c.Fill(0, HEADER, WIDTH, Height() - HEADER - STATUS, PANEL);
+	c.Fill(HALF, HEADER, 1, Height() - HEADER - STATUS, LINE);
+	for (int i = 0; i < 2; ++i)
+	{
+		const int left = i * HALF + MARGIN;
+		auto& image = mImages[i];
+		if (image.empty()) image = mSource.render(0, i ? SECOND : FIRST);
+		c.Text(left, HEADER + 21, mSource.names[i], LABEL, WHITE);
+		const std::string hint = i ? "Drag to paint    Scroll for size" : "Drag to orbit    Scroll to zoom";
+		c.Text(left + BrushStroke::SIDE - Canvas::Width(hint, SMALL), HEADER + 21, hint, SMALL, MUTED);
+		c.Image(left, EDIT_TOP, BrushStroke::SIDE, image, BrushStroke::SIDE, false);
+	}
+	// Cursor only. Keep the ring out of the exported image and off the controls.
+	if (mHover == Action::Paint)
+	{
+		for (int i = 0; i <= mRadius; ++i)
+		{
+			const int j = int(std::lround(std::sqrt(double(mRadius * mRadius - i * i))));
+			for (int dx : {i, -i})
+				for (int dy : {j, -j})
+				{
+					const auto dot = [&](int x, int y) {
+						if (x < HALF + MARGIN + 1 || x >= WIDTH - MARGIN - 1 ||
+						    y < EDIT_TOP + 1 || y >= EDIT_TOP + BrushStroke::SIDE - 1) return;
+						c.Fill(x, y, 1, 1, WHITE);
+					};
+					dot(mX + dx, mY + dy);
+					dot(mX + dy, mY + dx);
+				}
+		}
+	}
+}
+
 void Display::DrawHeader()
 {
 	auto& c = mCanvas;
@@ -217,10 +271,18 @@ void Display::DrawStatus()
 	const auto settings = std::to_string(mSource.workers) + (mSource.workers == 1 ? " CPU THREAD    " : " CPU THREADS    ") +
 	                      Count(mSource.walks) + (mSource.walks == 1 ? " WALK" : " WALKS") +
 	                      (mSource.probes ? " / PROBE" : " / POINT") + "    SEED " + std::to_string(mSource.seed);
-	c.Text(19, y, settings, SMALL, MUTED);
+	if (mSource.paint)
+	{
+		c.Text(MARGIN, y, "1 - 4   Color", LABEL, WHITE);
+		c.Text(162, y, "Z   Undo stroke", LABEL, WHITE);
+		const auto info = Count(mSource.samples) + " SPLATS     " + std::to_string(mSource.workers) +
+		                  (mSource.workers == 1 ? " CPU THREAD" : " CPU THREADS");
+		c.Text(426, y, info, SMALL, MUTED);
+	}
+	else c.Text(19, y, settings, SMALL, MUTED);
 	if (mSource.setCamera)
 	{
-		c.Text(526, y, "Drag to orbit    Scroll to zoom", LABEL, MUTED);
+		if (!mSource.paint) c.Text(526, y, "Drag to orbit    Scroll to zoom", LABEL, MUTED);
 		c.Text(780, y, Number(mCamera.zoom, 2) + "x", SMALL, WHITE);
 		Outline(c, WIDTH - 302, y - 10, 22, 20, LINE);
 		c.Text(WIDTH - 294, y, "U", SMALL, WHITE);
@@ -233,5 +295,5 @@ void Display::DrawStatus()
 	else c.Text(651, y, "1 / 2 / 3  Focus view      0  Compare", LABEL, MUTED);
 	Outline(c, WIDTH - 108, y - 10, 34, 20, LINE);
 	c.Text(WIDTH - 101, y, "ESC", SMALL, WHITE);
-	c.Text(WIDTH - 65, y, "Close", LABEL, mHover == Action::Close ? ACCENT : MUTED);
+	c.Text(WIDTH - 65, y, mSource.paint ? "Finish" : "Close", LABEL, mHover == Action::Close ? ACCENT : MUTED);
 }

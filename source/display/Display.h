@@ -1,5 +1,6 @@
 #pragma once
 #include "Canvas.h"
+#include "BrushStroke.h"
 #include "OrbitCamera.h"
 #include "ColorMap.h"
 #include <array>
@@ -15,7 +16,7 @@ public:
 	enum class Action
 	{
 		Idle, Compare, First, Second, Third, Fourth, Restart, Previous, Play, Next, Seek,
-		Orbit, Left, Right, Up, Down, Closer, Further, CycleUp, Reset, Close
+		Orbit, Left, Right, Up, Down, Closer, Further, CycleUp, Reset, Close, Paint, Undo
 	};
 	using Camera = OrbitCamera;
 	struct Frame
@@ -41,11 +42,14 @@ public:
 		// must follow the viewpoint. Scalar errors stay in solver space.
 		std::function<std::string(size_t)> score;
 		std::function<std::string(size_t, View)> caption;
+		// Painting reuses the same camera, canvas and MiniFB event loop.
+		std::function<bool(const BrushStroke&)> paint;
+		std::function<bool()> undo;
 	};
 
 	explicit Display(Source source);
 	int Width() const { return WIDTH; }
-	int Height() const { return FOOT + (Animated() ? TRANSPORT : 0) + STATUS; }
+	int Height() const { return (mSource.paint ? EDIT_TOP + BrushStroke::SIDE + 18 : FOOT + (Animated() ? TRANSPORT : 0)) + STATUS; }
 	bool Animated() const { return mSource.frames.size() > 1; }
 	bool Playing() const { return mPlaying; }
 	bool Closed() const { return mClosed; }
@@ -60,6 +64,8 @@ public:
 
 private:
 	static constexpr int WIDTH = 1152, HEADER = 58, FIELD = 384, FOOT = HEADER + FIELD + 88;
+	static constexpr int EDIT_TOP = HEADER + 42, HALF = WIDTH / 2, MARGIN = (HALF - BrushStroke::SIDE) / 2;
+	static constexpr int PALETTE_X = 344, SWATCH = 46;
 	static constexpr int TRANSPORT = 60, STATUS = 42;
 	static constexpr int TRACK_LEFT = 286, TRACK_RIGHT = WIDTH - 214;
 	Source mSource;
@@ -70,6 +76,7 @@ private:
 	View mView = COMPARE;
 	Action mHover = Action::Idle, mDrag = Action::Idle;
 	int mX = 0, mY = 0;
+	int mColor = 0, mRadius = 16;
 	double mElapsed = 0;
 	bool mPressed = false, mPlaying = false, mClosed = false, mDirty = true, mCameraDirty = false;
 
@@ -77,6 +84,7 @@ private:
 	void SetFrame(size_t index);
 	void SetCamera(Camera camera);
 	void Seek(int x);
+	void DrawEditor();
 	void DrawHeader();
 	void DrawPanel(int x, int width, View view);
 	void DrawPlayback();

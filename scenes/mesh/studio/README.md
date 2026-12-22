@@ -37,5 +37,6 @@ The bundled `studio.ply` in [models.zip](../../models.zip) is a derived
 model built locally from the attributed CAD geometry and 17 training
 photographs. It contains fitted colors, geometry and training confidence.
 The original dataset supplies no trained Gaussian model. Scores evaluate
-new views with known geometry and poses. The CMake target `prepare_models`
-rebuilds it offline.
+new views with known geometry and poses. Choose model **4** for local editing
+or type **11** at the next prompt for the camera comparison. The CMake
+**verify** build includes `prepare_models` to rebuild it offline.

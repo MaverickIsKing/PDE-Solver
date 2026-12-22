@@ -6,6 +6,7 @@ bool RunSolver(Config& c, bool interactive)
 {
 	if (interactive && !AskProblem(c))
 		return false;
+	if (c.kind == EDIT) return RunEdit(c, interactive);
 	if (c.GaussianCase())
 	{
 		if (interactive && (!AskGaussian(c) || !AskSamplingAndSave(c)))
@@ -35,6 +36,13 @@ try
 		return 0;
 	}
 
+	// The interactive quick start opens the local brush. Mesh scripts
+	// retain their original Spot default.
+	if (fs::is_regular_file(c.Models() / "plane.ply"))
+	{
+		SelectMesh(c, c.meshDirectory / "plane.obj");
+		c.kind = EDIT;
+	}
 	std::cout << "PDESolver | CPU\n"
 	          << "Press Enter to accept the setting in brackets. Type Q at any prompt to quit.\n"
 	          << "Working directory: " << fs::current_path().string() << '\n';

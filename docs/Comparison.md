@@ -1,10 +1,10 @@
 # Do the rendered views improve?
 
-**Slightly, on both examples.** The default WoP solve with eight refinement sweeps reduced foreground RGB mean squared error by **0.85%** on six photos of the socket block and **0.34%** on six ray-traced views of the plane. The graph regularization accounts for the change. Converged PCG gives nearly the same image. For solve times at matched numerical accuracy, including pure WoP and individual queries, see [When does Walk on Probes pay off?](WalkOnProbes.md)
+**Slightly, on both examples.** The default WoP solve with eight refinement sweeps reduced foreground RGB mean squared error by **0.85%** on six photos of the socket block and **0.34%** on six ray-traced views of the plane. The graph regularization accounts for the change. Converged PCG gives nearly the same image. For a separate test of local changes, see the [brush benchmark](WalkOnProbes.md).
 
 ## Run the comparison
 
-Launch **PDESolver** from CMake Tools. Choose **4** for the real object or **5** for the plane. Press **Enter** to accept case **11** and the defaults. The application reads the fitted PLY, solves the PDE twice and opens MiniFB on the first camera. Leave **New surface samples** at **0** for mesh-free input. The default is **one walk per launch probe** followed by **eight deterministic sweeps**. Use zero sweeps for pure WoP. Increase walks to 40 for the socket block or 48 for the plane as a starting point when running without refinement. No scene download, CUDA, training framework or external image processor is needed.
+Launch **PDESolver** from CMake Tools. Choose **4** for the real object or **5** for the plane. Type **11** at the problem prompt, then press **Enter** for the defaults. The application reads the fitted PLY, solves the PDE twice and opens MiniFB on the first camera. Leave **New surface samples** at **0** for mesh-free input. The default is **one walk per launch probe** followed by **eight deterministic sweeps**. Use zero sweeps for pure WoP. Increase walks to 40 for the socket block or 48 for the plane as a starting point when running without refinement. No scene download, CUDA, training framework or external image processor is needed.
 
 - **Left / Right** steps through the six cameras. Space and the slider use the same controls as heat playback. Each camera stays aligned with its reference.
 - **1**, **2** and **3** focus the original render, WoP and reference. **4** shows PCG. **0** restores the comparison. **Esc** closes it.
@@ -17,10 +17,10 @@ For scripted runs, use the executable from your build directory. Add `.exe` on W
 ./build/PDESolver --case compare --mesh plane --out results/plane
 ```
 
-To repeat the [36 measurements](comparison.csv), select the **compare_views** CMake target in a Release build. The target writes `comparison.csv` in the build directory. With a multi-configuration generator, replace `build` with the configured build path, for example `build/vs2022`.
+To repeat the [36 measurements](comparison.csv), configure the **verify** preset and select the **compare_views** target in a Release build. The target writes `comparison.csv` in the build directory. The verification targets require `BUILD_TESTING=ON`.
 
 ```sh
-cmake --build build --config Release --target compare_views
+cmake --build --preset verify --target compare_views
 ```
 
 ### Rebuild the models offline
@@ -30,7 +30,7 @@ CMake unpacks [models.zip](../scenes/models.zip) beside the executable. It conta
 Enter **90000** at the surface-sample prompt to repeat the original fit on the OBJ, or choose any count from 1,024 to 100,000 for a different density. To regenerate both models and the six reference images, build **prepare_models**. It writes `prepared/` and `models.zip` under the build directory and verifies that the saved plane references reproduce the CPU tracer's displayed pixels. The original inputs remain untouched. The PLY stores single-precision log scales and confidence, so a fresh in-memory fit can differ slightly from the saved model.
 
 ```sh
-cmake --build build --config Release --target prepare_models
+cmake --build --preset verify --target prepare_models
 ```
 
 ## What the two examples measure
@@ -71,7 +71,7 @@ The full [studio scores](studio-views.csv) and [plane scores](plane-views.csv) i
 
 ## Accuracy and computation time
 
-Apple M1, Apple Clang 21, Release, six CPU workers. The table gives mean accuracy and median wall times over seeds 1–5 at eight refinement sweeps. The reference solver here runs to a relative residual of $10^{-11}$. Its time is the cost of a diagnostic reference at much higher precision. Use [the matched-budget experiment](WalkOnProbes.md) when comparing solver speed.
+Apple M1, Apple Clang 21, Release, six CPU workers. The table gives mean accuracy and median wall times over seeds 1–5 at eight refinement sweeps. The reference solver here runs to a relative residual of $10^{-11}$. Its time is the cost of a diagnostic reference at much higher precision. The [local edit experiment](WalkOnProbes.md) times both methods at a common error limit for a different workload.
 
 | Scene | Walks per launch | WoP PSNR | WoP SSIM | RGB RMSE vs PCG | WoP + refinement | Converged PCG |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

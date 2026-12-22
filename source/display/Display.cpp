@@ -9,6 +9,9 @@ Display::Display(Source source)
 {
 	if (mSource.frames.empty() || mSource.side < 1 || mSource.side > 2048 || !mSource.render)
 		throw std::invalid_argument("A preview needs a renderer and complete frames.");
+	if (mSource.paint && (mSource.side != BrushStroke::SIDE || Animated() || !mSource.undo ||
+	                      !mSource.setCamera || !mSource.score))
+		throw std::invalid_argument("Editing needs a fixed canvas, undo, camera and a solve readout.");
 	double previous = -1;
 	for (const auto& frame : mSource.frames)
 	{
@@ -61,6 +64,22 @@ void Display::SetCamera(Camera camera)
 
 void Display::Execute(Action action)
 {
+	if (mSource.paint)
+	{
+		if (action >= Action::First && action <= Action::Fourth)
+		{
+			mColor = int(action) - int(Action::First);
+			mDirty = true;
+			return;
+		}
+		if (action == Action::Undo)
+		{
+			if (mSource.undo()) mImages[1].clear();
+			mDrag = Action::Idle;
+			mDirty = true;
+			return;
+		}
+	}
 	const size_t last = mSource.frames.size() - 1;
 	Camera camera = mCamera;
 	switch (action)
@@ -120,6 +139,19 @@ void Display::Advance(double seconds)
 Display::Action Display::Hit(int x, int y) const
 {
 	if (x < 0 || x >= WIDTH || y < 0 || y >= Height()) return Action::Idle;
+	if (mSource.paint && y < Height() - STATUS)
+	{
+		if (y >= 10 && y < HEADER - 10)
+		{
+			if (x >= PALETTE_X && x < PALETTE_X + 4 * SWATCH)
+				return Action(int(Action::First) + (x - PALETTE_X) / SWATCH);
+			if (x >= WIDTH - 110 && x < WIDTH - 18) return Action::Undo;
+		}
+		if (y >= EDIT_TOP && y < EDIT_TOP + BrushStroke::SIDE &&
+		    x % HALF >= MARGIN && x % HALF < HALF - MARGIN)
+			return x < HALF ? Action::Orbit : Action::Paint;
+		return Action::Idle;
+	}
 	if (y < HEADER)
 	{
 		if (y < 12 || y >= HEADER - 12) return Action::Idle;
@@ -163,6 +195,13 @@ void Display::Seek(int x)
 void Display::Pointer(int x, int y, bool down, double scroll)
 {
 	const Action hit = Hit(x, y);
+	const bool moved = x != mX || y != mY;
+	if (hit == Action::Paint && moved) mDirty = true;
+	if (hit == Action::Paint && std::isfinite(scroll) && scroll != 0)
+	{
+		mRadius = std::clamp(mRadius + (scroll > 0 ? 2 : -2), 2, BrushStroke::MAX_RADIUS);
+		mDirty = true;
+	}
 	if (hit != mHover)
 	{
 		mHover = hit;
@@ -172,6 +211,19 @@ void Display::Pointer(int x, int y, bool down, double scroll)
 	{
 		mDrag = hit;
 		Execute(hit);
+	}
+	if (down && mDrag == Action::Paint)
+	{
+		// Never draw a connecting line across the toolbar or the other view.
+		if (hit != Action::Paint) mDrag = Action::Idle;
+		else if ((!mPressed || moved) && !mCameraDirty)
+		{
+			const int left = HALF + MARGIN;
+			const BrushStroke stroke{(mPressed ? mX : x) - left, (mPressed ? mY : y) - EDIT_TOP,
+			                         x - left, y - EDIT_TOP, mRadius, BrushStroke::PALETTE[mColor], !mPressed};
+			if (mSource.paint(stroke)) mImages[1].clear();
+			mDirty = true;
+		}
 	}
 	if (down && mDrag == Action::Seek) Seek(x);
 	if (down && mPressed && mDrag == Action::Orbit && x >= 0 && y >= 0 && mX >= 0 && mY >= 0)
@@ -202,6 +254,13 @@ const std::vector<uint32_t>& Display::Draw()
 		mSource.setCamera(mCamera);
 		for (auto& image : mImages) image.clear();
 		mCameraDirty = false;
+	}
+	if (mSource.paint)
+	{
+		DrawEditor();
+		DrawStatus();
+		mDirty = false;
+		return mCanvas.Pixels();
 	}
 	if (mView == COMPARE)
 	{

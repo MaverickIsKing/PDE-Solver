@@ -1,10 +1,15 @@
 #pragma once
 #include "Camera.h"
 #include "GaussianScene.h"
+#include "OrbitCamera.h"
 #include <string>
 
 namespace GaussianCapture
 {
+// The interactive brush and the timed replay use the same starting pose.
+inline constexpr OrbitCamera STUDIO_CAMERA{130, 40, 0.95, 3};
+inline constexpr OrbitCamera PLANE_CAMERA{143, 29, 1.34};
+
 struct View
 {
 	std::string id;

@@ -2,6 +2,8 @@
 #include "ColorImage.h"
 #include "ComparisonImage.h"
 #include "GaussianImage.h"
+#include "GaussianBrush.h"
+#include "PDEImage.h"
 #include "GaussianSolver.h"
 #include "Material.h"
 #include "PDEPreview.h"
@@ -107,6 +109,58 @@ void RunComparison(const Config& c, const SceneObject* object, bool interactive)
 		std::cout << "No files saved.\n";
 	if (interactive && PDEPreview::Available())
 		PDEPreview::Show(image.Preview(sampling, c.workers));
+}
+
+bool RunEdit(Config& c, bool interactive)
+{
+	if (!(c.IsStudio() || c.IsPlane() || c.IsPLY()))
+		throw std::invalid_argument("Choose 4, 5 or a 3DGS PLY for local editing.");
+	std::vector<double> confidence;
+	const auto scene = GaussianScene::LoadPLY(c.IsPLY() ? c.mesh : c.FittedModel(), &confidence);
+	std::cout << "Local color edit | WoP | " << c.workers << " CPU threads | "
+	          << c.brush.walks << " walks per selected splat" << std::endl;
+	GaussianBrush editor(scene, confidence, c.workers);
+	if (interactive && PDEPreview::Available())
+		PDEPreview::Show(editor.Preview(c.camera, c.brush));
+	else
+	{
+		editor.SetCamera(c.camera);
+		if (!editor.Paint(c.dab, c.brush))
+			throw std::invalid_argument("The brush missed the visible model. Move --brush onto the surface.");
+		std::cout << editor.Rows().size() << " of " << editor.Graph().GetNodes().size()
+		          << " splats selected | " << editor.LastMilliseconds() << " ms solve\n";
+	}
+	if (!editor.Changed())
+	{
+		std::cout << "No edits to save.\n";
+		return true;
+	}
+
+	// A failed export should leave the session alive for another filename.
+	for (;;)
+	{
+		if (interactive && !AskSave(c)) return false;
+		if (!c.saveFiles)
+		{
+			std::cout << "No files saved.\n";
+			return true;
+		}
+		try
+		{
+			if (!c.out.parent_path().empty()) fs::create_directories(c.out.parent_path());
+			const auto bmp = c.out.string() + ".bmp", ply = c.out.string() + ".ply";
+			PDEImage::SaveBitmap(bmp, BrushStroke::SIDE, editor.Edited());
+			scene.SavePLY(ply, editor.Colors(), confidence);
+			std::cout << "Image    " << fs::absolute(bmp).string() << '\n'
+			          << "Splats   " << fs::absolute(ply).string() << '\n';
+			return true;
+		}
+		catch (const std::exception& error)
+		{
+			if (!interactive) throw;
+			std::cout << "Could not save the edit. " << error.what() << '\n';
+		}
+	}
 }
 
 void RunGaussian(Config& c, bool interactive)

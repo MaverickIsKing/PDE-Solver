@@ -1,8 +1,8 @@
 #pragma once
 #include "GaussianScene.h"
+#include "Camera.h"
 #include "OrbitCamera.h"
 
-class Camera;
 using GaussianCamera = OrbitCamera;
 
 class GaussianRenderer
@@ -17,6 +17,11 @@ public:
 	// One DC coefficient per splat. Suppress the view-dependent term for error maps.
 	std::vector<uint32_t> Render(const std::vector<Color>& dc, bool directional = true) const;
 	std::vector<uint32_t> RenderOriginal() const;
+	// Locate each visible Gaussian at its strongest compositing contribution.
+	struct Pick { uint32_t id; int x, y; };
+	std::vector<Pick> PrepareEditing(const std::vector<Color>& dc);
+	// The footprint can span tiles beyond the brush. Recompose all of them.
+	void Repaint(const std::vector<Color>& dc, const std::vector<uint32_t>& changed, std::vector<uint32_t>& pixels);
 	// Color-independent projected opacity for foreground-only image scores.
 	std::vector<float> Coverage() const;
 
@@ -38,6 +43,7 @@ private:
 	int mSize, mTiles;
 	unsigned mWorkers;
 	GaussianScene::Bounds mBounds;
+	Camera mCamera;
 	std::vector<Color> mDirectional;
 	struct Tile
 	{
@@ -45,7 +51,12 @@ private:
 		std::vector<Contribution> hits;
 		bool scanAll = false;
 	};
+	// Allocated only for the brush, and invalidated on a camera change.
+	std::vector<Vector4i> mTileBounds;
+	std::vector<Color> mEditColors;
 	std::vector<Projected> mProjected;
 	std::vector<Tile> mVisibility;
+	Color ProjectColor(size_t id, Color dc, bool directional) const;
+	void RenderTile(size_t tile, const std::vector<Color>& colors, std::vector<uint32_t>& pixels) const;
 	template <class Visit> bool ForEachHit(size_t tile, Visit visit) const;
 };

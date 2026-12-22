@@ -1,6 +1,8 @@
 # Gaussian splatting with Walk on Probes
 
-Run `PDESolver` with no arguments. Select **4** for the studio photos, **5** for the original plane, **1** for Spot or **3** for Blub. Paste a trained 3DGS PLY path at the same prompt to use an existing reconstruction. Choose a case below and press **Enter** through the remaining settings for a first run.
+For [local color editing](WalkOnProbes.md), choose the plane, the studio part or an existing PLY and press **Enter** at the problem prompt. The editor solves only the selected splats and saves the current view and model on request.
+
+For the numbered experiments, run `PDESolver` with no arguments. Select **4** for the studio photos, **5** for the original plane, **1** for Spot or **3** for Blub. Paste a trained 3DGS PLY path at the same prompt to use an existing reconstruction. Choose a case below and press **Enter** through the remaining settings for a first run.
 
 | Case | Domain | Comparison in MiniFB |
 | --- | --- | --- |
@@ -130,7 +132,7 @@ These masses sum to $a_i a_j-w^2$, the determinant. A closed two-node component 
 
 The full solver orders rows spatially and processes groups of 16 in three passes. The first two rows in each group launch independent paths. The next four may stop at completed rows. The final ten may reuse either earlier pass. The decision precedes the continuation and depends only on row membership. Each cached estimate has the required expectation. Sharing can correlate nearby errors. CPU workers claim tiles through [PDEThreads](../source/PDEThreads.h), and each row has its own seeded stream.
 
-For a small list of graph indices, `QueryRGB` launches only at those indices. Its temporary storage scales with the query count. Paths can visit any splat in the original graph. Scattered requests with fewer than one selected neighbor per row on average skip the cache. The [timing report](WalkOnProbes.md) measures both workloads.
+For a small list of graph indices, `QueryRGB` launches only at those indices. Its temporary storage scales with the query count. Paths can visit any splat in the original graph. Scattered requests with fewer than one selected neighbor per row on average skip the cache. The [brush benchmark](WalkOnProbes.md) measures a compact selection on the visible surface.
 
 Case 11 defaults to a **hybrid**. Start with the sampled $x_0$ and let $F$ be the row formula above evaluated simultaneously over all rows. The first sweep sets $x_1=F(x_0)$. Later sweeps use a fixed two-step extrapolation
 
@@ -140,7 +142,7 @@ $$
 
 The screened solution is a fixed point, so the linear error recurrence preserves zero mean when the initial error has zero mean. Individual estimates may overshoot. The display clips to its color range only after solving. Set **Refinement sweeps** to **0** for pure walks, or choose **8** for the default. Changing the number of walks and changing the number of deterministic sweeps have different costs.
 
-The reference solves RGB with Jacobi-preconditioned conjugate gradients. The channels share matrix traversal and keep independent step sizes and convergence tests. Numeric reductions have a fixed order. The interactive comparison uses a fully converged reference. The matched-time benchmark additionally caps PCG at the first qualifying iteration.
+The reference solves RGB with Jacobi-preconditioned conjugate gradients. The channels share matrix traversal and keep independent step sizes and convergence tests. Numeric reductions have a fixed order. The interactive comparison uses a fully converged reference. The local editing benchmark caps PCG at the first iteration that meets the requested error.
 
 ## RGB restoration and its limits
 
@@ -214,7 +216,7 @@ The [PLY reader](../source/GaussianPLY.cpp) accepts ASCII or binary little-endia
 | `f_dc_0` … `f_dc_2` | Constant RGB spherical harmonic coefficients |
 | `f_rest_*` | Optional complete channel-major coefficients, 9, 24 or 45 scalars for degrees 1, 2 or 3 |
 | `boundary`, `conductivity` | Optional scalar edge cue in [0,1] and positive material coefficient |
-| `pde_confidence` | Training visibility in the two fitted case 11 inputs. Optional for other PLYs. Standard recolored exports omit this fit-specific field. |
+| `pde_confidence` | Training visibility in the two fitted case 11 inputs. Optional for other PLYs. The editor preserves it. Numbered cases omit it on export. |
 
 The reader rejects ordinary XYZ/RGB point clouds, incomplete SH bands and compressed splat formats. The binary export writes 32-bit 3DGS fields, placeholder zero normals, the optional graph attributes and the new DC colors. Extra optimizer fields, comments, face records and unknown custom metadata are dropped. Keep the original model. The app rejects output paths that would replace the input.
 

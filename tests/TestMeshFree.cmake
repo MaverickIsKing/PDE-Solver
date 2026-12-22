@@ -19,7 +19,7 @@ if(triangles OR EXISTS "${work}/scenes/mesh/studio/train.txt")
 endif()
 
 foreach(scene studio plane)
-    execute_process(COMMAND "${work}/${exe}" --mesh "${scene}" --threads 1 --save no
+    execute_process(COMMAND "${work}/${exe}" --case compare --mesh "${scene}" --threads 1 --save no
         WORKING_DIRECTORY "${work}" OUTPUT_VARIABLE report ERROR_VARIABLE error RESULT_VARIABLE status TIMEOUT 300)
     if(NOT status STREQUAL "0" OR NOT report MATCHES "Mesh-free PLY input" OR
        NOT report MATCHES "8 refinement sweeps" OR NOT report MATCHES "pooled" OR

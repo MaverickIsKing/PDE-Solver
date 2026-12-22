@@ -1,5 +1,6 @@
 #pragma once
 #include "GaussianRenderer.h"
+#include "BrushStroke.h"
 #include "PDESolver.h"
 #include <cctype>
 #include <filesystem>
@@ -20,13 +21,14 @@ enum ProblemKind
 	GAUSSIAN,
 	GAUSSIAN_VOLUME,
 	RESTORE,
-	COMPARE
+	COMPARE,
+	EDIT
 };
 
 inline constexpr const char* problems[] = {"Harmonic", "Poisson", "Constant", "Screened Poisson",
                                 "Advection-diffusion", "Anisotropic diffusion", "Heat equation",
                                 "Gaussian graph heat", "Gaussian volume", "Gaussian color restoration",
-                                "Gaussian view comparison"};
+                                "Gaussian view comparison", "Local color edit"};
 
 namespace fs = std::filesystem;
 
@@ -55,6 +57,8 @@ struct Config
 
 	PDESolver::Options colors{PDESolver::WALK_ON_PROBES, 64};
 	PDESolver::Options comparison{PDESolver::WALK_ON_PROBES, 1};
+	PDESolver::Options brush{PDESolver::WALK_ON_PROBES, BrushStroke::WALKS};
+	BrushStroke dab{256, 256, 256, 256, 16, BrushStroke::PALETTE[0], true};
 	int sweeps = 8;
 	double noise = 0.16;
 	std::optional<double> strength;
@@ -70,7 +74,7 @@ struct Config
 	}
 
 	bool GaussianCase() const { return GraphCase() || kind == GAUSSIAN_VOLUME; }
-	bool GraphCase() const { return kind == GAUSSIAN || kind == RESTORE || kind == COMPARE; }
+	bool GraphCase() const { return kind == GAUSSIAN || kind == RESTORE || kind == COMPARE || kind == EDIT; }
 	int& SplatCount() { return kind == COMPARE ? comparisonSplats : (kind == RESTORE ? colorSplats : splats); }
 	bool IsStudio() const { return mesh == meshDirectory / "studio" / "socket.obj"; }
 	bool IsPlane() const { return mesh == meshDirectory / "plane.obj"; }
@@ -88,6 +92,7 @@ struct Config
 	PDESolver::Options& Sampling()
 	{
 		if (kind == GAUSSIAN_VOLUME) return volume;
+		if (kind == EDIT) return brush;
 		if (kind == COMPARE) return comparison;
 		if (kind == RESTORE) return colors;
 		if (kind == HEAT || kind == GAUSSIAN) return TimeSettings().sampling;
@@ -106,8 +111,10 @@ bool AskMesh(Config& c);
 bool AskProblem(Config& c);
 bool AskSettings(Config& c, const AABB& box);
 bool AskGaussian(Config& c);
+bool AskSave(Config& c);
 bool AskSamplingAndSave(Config& c);
 
 bool RunMesh(Config& c, bool interactive);
+bool RunEdit(Config& c, bool interactive);
 void RunGaussian(Config& c, bool interactive);
 } // namespace PDEApp

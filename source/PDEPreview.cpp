@@ -28,7 +28,7 @@ struct Shortcut { int key; Action action; };
 constexpr Shortcut shortcuts[] = {
 	{MFB_KB_KEY_0, Action::Compare}, {MFB_KB_KEY_1, Action::First}, {MFB_KB_KEY_2, Action::Second},
 	{MFB_KB_KEY_3, Action::Third}, {MFB_KB_KEY_4, Action::Fourth},
-	{MFB_KB_KEY_R, Action::Restart}, {MFB_KB_KEY_SPACE, Action::Play},
+	{MFB_KB_KEY_Z, Action::Undo}, {MFB_KB_KEY_R, Action::Restart}, {MFB_KB_KEY_SPACE, Action::Play},
 	{MFB_KB_KEY_LEFT, Action::Previous}, {MFB_KB_KEY_RIGHT, Action::Next},
 	{MFB_KB_KEY_A, Action::Left}, {MFB_KB_KEY_D, Action::Right},
 	{MFB_KB_KEY_W, Action::Up}, {MFB_KB_KEY_S, Action::Down},
@@ -57,10 +57,14 @@ void PDEPreview::Show(Display::Source source)
 {
 	if (!Available()) return;
 	const bool camera = bool(source.setCamera);
-	std::cout << "MiniFB: click a heading to focus a view, 0 compare, 1 " << source.names[0]
-	          << ", 2 " << source.names[1] << ", 3 " << source.names[2] << ", Esc close.\n";
+	if (source.paint)
+		std::cout << "Drag on the right to paint. Scroll there to resize. 1-4 color, Z undo, Esc finish.\n"
+		          << "Drag on the left to orbit. Scroll there to zoom. C resets the view.\n";
+	else
+		std::cout << "MiniFB: click a heading to focus a view, 0 compare, 1 " << source.names[0]
+		          << ", 2 " << source.names[1] << ", 3 " << source.names[2] << ", Esc close.\n";
 	if (!source.names[3].empty()) std::cout << "4 " << source.names[3] << ". ";
-	if (camera)
+	if (camera && !source.paint)
 		std::cout << "Drag or use WASD to orbit. Scroll or +/- to zoom. U cycles up axes. C resets.\n";
 	Display display(std::move(source));
 	if (display.Animated())

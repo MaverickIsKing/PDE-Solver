@@ -1,5 +1,4 @@
 #include "GaussianRenderer.h"
-#include "Camera.h"
 #include "PDEThreads.h"
 #include <array>
 #include <stdexcept>
@@ -40,7 +39,10 @@ void GaussianRenderer::SetCamera(const GaussianCamera& camera)
 
 void GaussianRenderer::SetProjection(const Camera& projection)
 {
+	mCamera = projection;
 	const auto& eye = projection.GetPosition();
+	mTileBounds.clear();
+	mEditColors.clear();
 	mVisibility.clear();
 	mProjected.clear();
 	auto& visible = mProjected;
@@ -186,33 +188,37 @@ std::vector<Vector4f> GaussianRenderer::BackProject(const std::vector<Color>& ph
 	return gradient;
 }
 
+Color GaussianRenderer::ProjectColor(size_t id, Color dc, bool directional) const
+{
+	Color rgb = Color(0.5f) + Gaussian::C0 * dc;
+	if (directional) rgb += mDirectional[id];
+	if (!std::isfinite(glm::length(Vector3d(rgb))))
+		throw std::invalid_argument("Non-finite splat color.");
+	return glm::max(rgb, Color(0));
+}
+
+void GaussianRenderer::RenderTile(size_t tile, const std::vector<Color>& colors, std::vector<uint32_t>& pixels) const
+{
+	const int left = int(tile % mTiles) * TILE, top = int(tile / mTiles) * TILE;
+	std::array<Color, TILE * TILE> sum;
+	sum.fill(Color(0));
+	ForEachHit(tile, [&](const Contribution& hit) {
+		sum[hit.pixel] += hit.weight * colors[hit.id];
+		return true;
+	});
+	for (int y = 0; y < TILE && y + top < mSize; ++y)
+		for (int x = 0; x < TILE && x + left < mSize; ++x)
+			pixels[(y + top) * mSize + x + left] = Pack(sum[y * TILE + x]);
+}
+
 std::vector<uint32_t> GaussianRenderer::Render(const std::vector<Color>& dc, bool directional) const
 {
 	if (dc.size() != mScene.splats.size() || mVisibility.empty())
 		throw std::invalid_argument("Set the splat camera and supply all Gaussian colors.");
 	std::vector<Color> colors(dc.size());
-	for (size_t i = 0; i < dc.size(); ++i)
-	{
-		Color rgb = Color(0.5f) + Gaussian::C0 * dc[i];
-		if (directional)
-			rgb += mDirectional[i];
-		if (!std::isfinite(glm::length(Vector3d(rgb))))
-			throw std::invalid_argument("Non-finite splat color.");
-		colors[i] = glm::max(rgb, Color(0));
-	}
+	for (size_t i = 0; i < dc.size(); ++i) colors[i] = ProjectColor(i, dc[i], directional);
 	std::vector<uint32_t> pixels(mSize * mSize, 0xff000000u);
-	PDEThreads::Run(mVisibility.size(), mWorkers, [&](size_t tile) {
-		const int left = int(tile % mTiles) * TILE, top = int(tile / mTiles) * TILE;
-		std::array<Color, TILE * TILE> sum;
-		sum.fill(Color(0));
-		ForEachHit(tile, [&](const Contribution& hit) {
-			sum[hit.pixel] += hit.weight * colors[hit.id];
-			return true;
-		});
-		for (int y = 0; y < TILE && y + top < mSize; ++y)
-			for (int x = 0; x < TILE && x + left < mSize; ++x)
-				pixels[(y + top) * mSize + x + left] = Pack(sum[y * TILE + x]);
-	});
+	PDEThreads::Run(mVisibility.size(), mWorkers, [&](size_t tile) { RenderTile(tile, colors, pixels); });
 	return pixels;
 }
 
@@ -223,6 +229,77 @@ std::vector<uint32_t> GaussianRenderer::RenderOriginal() const
 	for (const auto& g : mScene.splats)
 		dc.push_back(g.dc);
 	return Render(dc);
+}
+
+std::vector<GaussianRenderer::Pick> GaussianRenderer::PrepareEditing(const std::vector<Color>& dc)
+{
+	if (mVisibility.empty() || dc.size() != mScene.splats.size())
+		throw std::invalid_argument("Set the camera and supply all colors before picking.");
+	mTileBounds.assign(dc.size(), Vector4i(mTiles, mTiles, -1, -1));
+	mEditColors.resize(dc.size());
+	for (size_t i = 0; i < dc.size(); ++i) mEditColors[i] = ProjectColor(i, dc[i], true);
+	// Reuse T * alpha from the renderer. A center projected onto the back
+	// of the model must not win a pick just because it is near the mouse.
+	std::vector<float> best(mScene.splats.size(), 0);
+	std::vector<Vector2i> pixel(best.size());
+	for (size_t tile = 0; tile < mVisibility.size(); ++tile)
+	{
+		const int left = int(tile % mTiles) * TILE, top = int(tile / mTiles) * TILE;
+		ForEachHit(tile, [&](const Contribution& hit) {
+			auto& box = mTileBounds[hit.id];
+			box.x = std::min(box.x, left / TILE);
+			box.y = std::min(box.y, top / TILE);
+			box.z = std::max(box.z, left / TILE);
+			box.w = std::max(box.w, top / TILE);
+			if (hit.weight < 0.02f || hit.weight < best[hit.id]) return true;
+			const Vector2i pos(left + hit.pixel % TILE, top + hit.pixel / TILE);
+			if (hit.weight == best[hit.id])
+			{
+				// Alpha is capped at 0.99. On a flat maximum prefer the
+				// nearest visible pixel to the projected Gaussian center.
+				Vector3d center, dx, dy;
+				if (!mCamera.Project(mScene.splats[hit.id].center, center, dx, dy)) return true;
+				const auto distance2 = [&](Vector2i p) {
+					const auto d = glm::dvec2(p) + 0.5 - glm::dvec2(center);
+					return glm::dot(d, d);
+				};
+				if (distance2(pos) >= distance2(pixel[hit.id])) return true;
+			}
+			best[hit.id] = hit.weight;
+			pixel[hit.id] = pos;
+			return true;
+		});
+	}
+	std::vector<Pick> result;
+	for (size_t i = 0; i < best.size(); ++i)
+		if (best[i] > 0 && mScene.splats[i].Active())
+			result.push_back({uint32_t(i), pixel[i].x, pixel[i].y});
+	return result;
+}
+
+void GaussianRenderer::Repaint(const std::vector<Color>& dc, const std::vector<uint32_t>& changed,
+                               std::vector<uint32_t>& pixels)
+{
+	if (mTileBounds.empty() || dc.size() != mTileBounds.size() || pixels.size() != size_t(mSize) * mSize)
+		throw std::invalid_argument("Prepare editing for this camera before updating the image.");
+	std::vector<bool> marked(mVisibility.size());
+	std::vector<size_t> tiles;
+	for (const auto id : changed)
+	{
+		const auto& box = mTileBounds.at(id);
+		mEditColors[id] = ProjectColor(id, dc[id], true);
+		for (int y = box.y; y <= box.w; ++y)
+			for (int x = box.x; x <= box.z; ++x)
+			{
+				const size_t tile = y * mTiles + x;
+				if (marked[tile]) continue;
+				marked[tile] = true;
+				tiles.push_back(tile);
+			}
+	}
+	// Reuse the full renderer's compositing order and rounding, including
+	// unchanged layers in front of and behind the new paint.
+	PDEThreads::Run(tiles.size(), mWorkers, [&](size_t i) { RenderTile(tiles[i], mEditColors, pixels); });
 }
 
 std::vector<float> GaussianRenderer::Coverage() const
