@@ -150,18 +150,19 @@ GaussianRGB::Result Solve(const GaussianGraph& graph, const std::vector<uint32_t
                           const std::vector<Vector3d>& changes, const GaussianRGB::Options& sampling,
                           unsigned workers, GaussianRGB::Routes* routes)
 {
-	constexpr bool share = method == Method::Shared;
 	const size_t n = ids.size();
 	GaussianRGB::Result result;
 	if (routes) routes->assign(n, {});
 	if (!n) return result;
 	result.delta.resize(n);
-	Index inputs(n), donors(share ? std::min(graph.Size(), n * GaussianGraph::K) : 0);
-	std::vector<Launch> launches(share ? n : 0);
+	// Test the template argument directly so MSVC can also evaluate it
+	// inside the nested worker and visit lambdas without a local capture.
+	Index inputs(n), donors(method == Method::Shared ? std::min(graph.Size(), n * GaussianGraph::K) : 0);
+	std::vector<Launch> launches(method == Method::Shared ? n : 0);
 	for (size_t k = 0; k < n; ++k)
 	{
 		if (inputs.Insert(ids[k]) != k) throw std::invalid_argument("Duplicate Gaussian in query.");
-		if constexpr (share)
+		if constexpr (method == Method::Shared)
 		{
 			const auto& edges = graph.Get(ids[k]).edges;
 			for (size_t e = 0; e < edges.size(); ++e)
@@ -200,11 +201,11 @@ GaussianRGB::Result Solve(const GaussianGraph& graph, const std::vector<uint32_t
 				Stream rng(id, path, sampling.seed);
 				const double r = (path + rng.Random01()) / sampling.walks;
 				const auto edge = Pick(row, r * row.degree);
-				if constexpr (share) ++launches[q].starts[edge];
+				if constexpr (method == Method::Shared) ++launches[q].starts[edge];
 				uint32_t head = LAST;
 				const auto visit = [&](uint32_t j) {
 					if (routes) (*routes)[q].push_back(j);
-					if constexpr (share)
+					if constexpr (method == Method::Shared)
 					{
 						const auto site = donors.Find(j);
 						if (site == NONE) return;
@@ -219,7 +220,7 @@ GaussianRGB::Result Solve(const GaussianGraph& graph, const std::vector<uint32_t
 				const auto rgb = Trace<method != Method::Independent>(graph, id, edge, rng, visit, source, count);
 				++count.paths;
 				if (routes) (*routes)[q].push_back(NONE);
-				if constexpr (share)
+				if constexpr (method == Method::Shared)
 				{
 					while (head != LAST)
 					{
@@ -233,7 +234,7 @@ GaussianRGB::Result Solve(const GaussianGraph& graph, const std::vector<uint32_t
 				}
 				else sum += rgb;
 			}
-			if constexpr (!share)
+			if constexpr (method != Method::Shared)
 			{
 				const auto stay = absorption(row);
 				result.delta[q] = stay * changes[q] + ((1 - stay) / sampling.walks) * sum;
@@ -241,7 +242,7 @@ GaussianRGB::Result Solve(const GaussianGraph& graph, const std::vector<uint32_t
 		}
 	});
 
-	if constexpr (share)
+	if constexpr (method == Method::Shared)
 	{
 		// Collapse the independent first arrivals at j. Use exactly the
 		// original first-edge counts to reconstruct every requesting q.

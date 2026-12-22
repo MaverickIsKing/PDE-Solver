@@ -9,7 +9,7 @@ jobs:
       matrix:
         preview: ["ON", "OFF"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Configure with the installed Visual Studio generator
         run: cmake -S . -B build/ci -A x64 -DBUILD_TESTING=ON -DBUILD_PDE_PREVIEW=${{ matrix.preview }}
       - name: Build the editor, study executables and tests

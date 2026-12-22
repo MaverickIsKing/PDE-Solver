@@ -176,7 +176,7 @@ void GaussianGraph::SetErased(const std::vector<uint32_t>& ids, bool erased)
 		if (id >= Size()) throw std::invalid_argument("Invalid edit ID.");
 	for (auto id : ids)
 	{
-		if (mErased[id] == erased) continue;
+		if (bool(mErased[id]) == erased) continue;
 		mErased[id] = erased;
 		if (!mScene.splats[id].Active()) continue;
 		if (erased) --mActive;
