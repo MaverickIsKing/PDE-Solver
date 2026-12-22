@@ -212,7 +212,7 @@ GaussianScene GaussianScene::LoadPLY(const std::filesystem::path& path, std::vec
 }
 
 void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector<Color>& dc,
-                            const std::vector<double>& confidence) const
+                            const std::vector<double>& confidence, const std::vector<uint8_t>& erased) const
 {
 	CheckByteOrder();
 	if (dc.size() != splats.size() || splats.empty())
@@ -222,6 +222,10 @@ void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector
 		    return std::isfinite(w) && w <= FLT_MAX && float(w) > 0;
 	    })))
 		throw std::invalid_argument("Expected one positive training confidence per Gaussian.");
+	if (!erased.empty() && erased.size() != splats.size())
+		throw std::invalid_argument("Expected an erase flag for every splat.");
+	const auto remaining = splats.size() - std::count_if(erased.begin(), erased.end(), [](uint8_t x) { return x != 0; });
+	if (!remaining) throw std::invalid_argument("Cannot export an empty Gaussian model.");
 	const size_t terms = Terms();
 	for (const auto& color : dc)
 		if (!std::isfinite(glm::length(Vector3d(color))))
@@ -229,7 +233,7 @@ void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector
 	std::ofstream out(path, std::ios::binary);
 	if (!out)
 		throw std::runtime_error("Cannot write " + path.string());
-	out << "ply\nformat binary_little_endian 1.0\nelement vertex " << splats.size() << '\n';
+	out << "ply\nformat binary_little_endian 1.0\nelement vertex " << remaining << '\n';
 	for (const char* prop : {"x", "y", "z", "nx", "ny", "nz"})
 		out << "property float " << prop << '\n';
 	const auto group = [&](const char* prefix, size_t count) {
@@ -247,6 +251,9 @@ void GaussianScene::SavePLY(const std::filesystem::path& path, const std::vector
 	const auto put = [&](float x) { out.write(reinterpret_cast<const char*>(&x), sizeof(x)); };
 	for (size_t i = 0; i < splats.size(); ++i)
 	{
+		// Skip the complete record. SH coefficients and training confidence
+		// must follow the surviving original IDs in exactly the same order.
+		if (!erased.empty() && erased[i]) continue;
 		const auto& g = splats[i];
 		for (int c = 0; c < 3; ++c) put(g.center[c]);
 		for (int c = 0; c < 3; ++c) put(0);

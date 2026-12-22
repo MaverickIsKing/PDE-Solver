@@ -22,19 +22,16 @@ void Camera::Initialize(const Vector3d& p, const Vector3d& target, const Vector3
 	SetProjection(viewport * projection * view, p, n, f);
 }
 
-void Camera::InitializePhoto(const Matrix3x3d& rotation, const Vector3d& translation,
-                             double fx, double fy, double cx, double cy)
+Camera Camera::Reflected(const Vector3d& point, const Vector3d& normal) const
 {
-	// Extrinsics map object coordinates to R * p + t. Pass the principal
-	// point in the same corner-based units as our ray and splat samplers.
-	const auto gram = glm::transpose(rotation) * rotation - Matrix3x3d(1);
-	if (!(fx > 0 && fy > 0 && std::isfinite(fx) && std::isfinite(fy) &&
-	      std::isfinite(cx) && std::isfinite(cy) && std::isfinite(glm::length(translation)) &&
-	      glm::determinant(rotation) > 0 &&
-	      glm::length(gram[0]) + glm::length(gram[1]) + glm::length(gram[2]) < 1e-4))
-		throw std::invalid_argument("Invalid camera calibration.");
-	const glm::dmat4 intrinsic(fx, 0, 0, 0, 0, fy, 0, 0, cx, cy, 1, 1, 0, 0, -1e-4, 0);
-	SetProjection(intrinsic * glm::dmat4(rotation), -glm::inverse(rotation) * translation, 1e-4, DBL_MAX);
+	const auto length = glm::length(normal);
+	if (!mNear || !(length > 0 && std::isfinite(length)) || !std::isfinite(glm::length(point)))
+		throw std::invalid_argument("A mirror needs a camera and a valid plane.");
+	const auto n = normal / length;
+	const auto reflect = Matrix3x3d(1) - 2.0 * glm::outerProduct(n, n);
+	Camera result;
+	result.SetProjection(mCombinedMatrix * glm::dmat4(reflect), point + reflect * (mPosition - point), mNear, mFar);
+	return result;
 }
 
 void Camera::SetProjection(const glm::dmat4& combined, const Vector3d& p, double n, double f)

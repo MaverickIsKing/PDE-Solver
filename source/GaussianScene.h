@@ -3,8 +3,6 @@
 #include <filesystem>
 #include <vector>
 
-class SceneObject;
-
 // 3DGS uses the constant real spherical harmonic Y_00 for its DC color.
 struct Gaussian
 {
@@ -34,10 +32,7 @@ struct GaussianScene
 	Bounds GetBounds() const;
 	Color DirectionalColor(size_t id, const Vector3f& direction) const;
 
-	// Sample geometry and albedo without lighting for calibrated color fits.
-	static GaussianScene SampleMesh(const SceneObject& object, size_t count);
-	static GaussianScene FromMesh(const SceneObject& object, size_t count, unsigned workers = 1);
 	static GaussianScene LoadPLY(const std::filesystem::path& path, std::vector<double>* confidence = nullptr);
 	void SavePLY(const std::filesystem::path& path, const std::vector<Color>& dc,
-	             const std::vector<double>& confidence = {}) const;
+	             const std::vector<double>& confidence = {}, const std::vector<uint8_t>& erased = {}) const;
 };

@@ -62,16 +62,4 @@ void Run(std::size_t count, unsigned workers, Function solve)
 		if (error)
 			std::rethrow_exception(error);
 }
-// Keep the renderer's dynamic work assignment, but let each atomic
-// claim cover neighboring rows when the cost of one row is very small.
-template <std::size_t Block, typename Function>
-void RunRows(std::size_t count, unsigned workers, Function solve)
-{
-	static_assert(Block > 0);
-	Run(count / Block + (count % Block != 0), workers, [&](std::size_t block) {
-		const auto first = block * Block;
-		const auto end = first + std::min(Block, count - first);
-		for (std::size_t i = first; i < end; ++i) solve(i);
-	});
-}
 } // namespace PDEThreads

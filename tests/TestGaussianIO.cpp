@@ -1,5 +1,5 @@
 #include "Camera.h"
-#include "GaussianImage.h"
+#include "GaussianRenderer.h"
 #include "TestChecks.h"
 #include <fstream>
 
@@ -25,6 +25,18 @@ void CheckCamera()
 		Check(std::abs((q.x - p.x) * 1e6 - dx[j]) < 0.0001 &&
 		      std::abs((q.y - p.y) * 1e6 - dy[j]) < 0.0001, "Incorrect perspective Jacobian");
 	}
+	// Every ray of the virtual camera is the original ray reflected in
+	// the floor, including off-axis rays whose handedness changes.
+	const Vector3d n = glm::normalize(Vector3d(1, 2, 0)), pointOnPlane(0, -2, 0);
+	const auto reflected = camera.Reflected(pointOnPlane, n);
+	Check(glm::length(reflected.GetPosition() - pointOnPlane -
+	                  glm::reflect(camera.GetPosition() - pointOnPlane, n)) < 1e-10,
+	      "Virtual camera on wrong side of the floor");
+	for (double x : {1.0, 320.0, 530.5})
+		Check(glm::length(Vector3d(reflected.GetRay(x, 107).d) -
+		                  glm::reflect(Vector3d(camera.GetRay(x, 107).d), n)) < 1e-6,
+		      "Mirror ray disagrees with specular reflection");
+	ExpectError([&] { camera.Reflected({}, Vector3d(0)); }, "Accepted a zero mirror normal");
 	Check(!camera.Project({4, 2, -8}, p, dx, dy), "Point behind the camera was visible");
 	ExpectError([&] { camera.Initialize({0, 0, 0}, {0, 1, 0}, {0, 1, 0}, 1, 1, 2, 1, 1); },
 	            "Accepted degenerate camera axes");
@@ -78,6 +90,15 @@ void CheckPLY(const fs::path& work)
 	      "Training confidence corrupted the PLY vertex layout");
 	ExpectError([&] { scene.SavePLY(output, dc, {1}); }, "Partial confidence array accepted");
 	ExpectError([&] { scene.SavePLY(output, dc, {0, 1}); }, "Zero confidence accepted");
+	ExpectError([&] { scene.SavePLY(output, dc, {}, {1, 1}); }, "Empty PLY export accepted");
+	ExpectError([&] { scene.SavePLY(output, dc, {}, {0}); }, "Partial deletion mask accepted");
+	scene.harmonics[15] = Color(0.5f, 0.6f, 0.7f);
+	scene.SavePLY(output, dc, {0.5, 2}, {1, 0});
+	const auto survivor = GaussianScene::LoadPLY(output, &confidence);
+	Check(survivor.splats.size() == 1 && survivor.splats[0].logit == -100 && survivor.splats[0].dc == dc[1] &&
+	      confidence == std::vector<double>{2} && survivor.Terms() == 15 &&
+	      std::equal(survivor.harmonics.begin(), survivor.harmonics.end(), scene.harmonics.begin() + 15),
+	      "Erasing a splat shifted SH coefficients or confidence onto the wrong record");
 	fs::resize_file(output, fs::file_size(output) - 1);
 	ExpectError([&] { GaussianScene::LoadPLY(output); }, "Truncated binary PLY accepted");
 	for (auto text : {"not a PLY", "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nend_header\n",
@@ -148,7 +169,7 @@ void CheckRenderer()
 	Check((renderer.RenderOriginal()[mid] & 255) > 240, "Camera changed without updating depth order");
 	ExpectError([&] { renderer.Render({}); }, "Missing DC colors accepted");
 	ExpectError([&] { renderer.SetCamera({0, 90, 1}); }, "Vertical camera accepted");
-	scene.splats[0].rotation = glm::angleAxis(PI / 2, Vector3f(1, 0, 0));
+	scene.splats[0].rotation = glm::angleAxis(glm::half_pi<float>(), Vector3f(1, 0, 0));
 	GaussianRenderer rotated(scene, 65, 1);
 	rotated.SetCamera({0, 0, 1});
 	mask = rotated.Coverage();

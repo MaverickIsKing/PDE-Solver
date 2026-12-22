@@ -27,3 +27,7 @@ struct OrbitCamera
 		else up = up == -3 ? 1 : 1 - up;
 	}
 };
+
+// Shared by the live editor and the brush benchmark.
+inline constexpr OrbitCamera STUDIO_CAMERA{130, 40, 0.95, 3};
+inline constexpr OrbitCamera PLANE_CAMERA{143, 29, 1.34};

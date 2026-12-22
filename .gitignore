@@ -3,13 +3,10 @@
 /results/
 .vs/
 CMakeUserPresets.json
-# Keep the Wavefront domains and test fixtures alongside the solver.
 *.o
 *.obj
-!/scenes/mesh/**/*.obj
-!/tests/**/*.obj
 
-# Local solve exports, including recolored splats.
+# Local brush exports and measurements.
 /*.csv
 /*.bmp
 /*.ply

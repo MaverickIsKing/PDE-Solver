@@ -5,9 +5,9 @@ namespace PDEPreview
 {
 #ifdef PDE_WITH_MINIFB
 bool Available();
-void Show(Display::Source source);
+void Show(Display& source);
 #else
 inline bool Available() { return false; }
-inline void Show(Display::Source) {}
+inline void Show(Display&) {}
 #endif
 } // namespace PDEPreview

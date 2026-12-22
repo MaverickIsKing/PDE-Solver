@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure with the installed Visual Studio generator
         run: cmake -S . -B build/ci -A x64 -DBUILD_TESTING=ON -DBUILD_PDE_PREVIEW=${{ matrix.preview }}
-      - name: Build PDESolver and its tests
+      - name: Build the editor, study executables and tests
         run: cmake --build build/ci --config Release --parallel
-      - name: Check geometry, solvers, Gaussian rendering and display controls
+      - name: Test probe reuse, PLY export, rendering and editing
         run: ctest --test-dir build/ci -C Release --output-on-failure

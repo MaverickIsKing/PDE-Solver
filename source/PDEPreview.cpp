@@ -1,10 +1,8 @@
 #include "PDEPreview.h"
 #include <MiniFB.h>
 #include <array>
-#include <chrono>
 #include <cstdio>
 #include <iostream>
-#include <utility>
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -26,10 +24,10 @@ namespace
 using Action = Display::Action;
 struct Shortcut { int key; Action action; };
 constexpr Shortcut shortcuts[] = {
-	{MFB_KB_KEY_0, Action::Compare}, {MFB_KB_KEY_1, Action::First}, {MFB_KB_KEY_2, Action::Second},
+	{MFB_KB_KEY_1, Action::First}, {MFB_KB_KEY_2, Action::Second},
 	{MFB_KB_KEY_3, Action::Third}, {MFB_KB_KEY_4, Action::Fourth},
-	{MFB_KB_KEY_Z, Action::Undo}, {MFB_KB_KEY_R, Action::Restart}, {MFB_KB_KEY_SPACE, Action::Play},
-	{MFB_KB_KEY_LEFT, Action::Previous}, {MFB_KB_KEY_RIGHT, Action::Next},
+	{MFB_KB_KEY_Z, Action::Undo}, {MFB_KB_KEY_E, Action::Erase}, {MFB_KB_KEY_M, Action::Mirror},
+	{MFB_KB_KEY_I, Action::Inspect},
 	{MFB_KB_KEY_A, Action::Left}, {MFB_KB_KEY_D, Action::Right},
 	{MFB_KB_KEY_W, Action::Up}, {MFB_KB_KEY_S, Action::Down},
 	{MFB_KB_KEY_EQUAL, Action::Closer}, {MFB_KB_KEY_KP_ADD, Action::Closer},
@@ -47,48 +45,28 @@ void ReadPointer(mfb_window* window, Display& display)
 	const auto y = int64_t(mfb_get_mouse_y(window)) - top;
 	const bool inside = x >= 0 && y >= 0 && x < width && y < height;
 	const bool down = mfb_get_mouse_button_buffer(window)[MFB_MOUSE_LEFT] != 0;
+	const auto* keys = mfb_get_key_buffer(window);
+	const auto scroll = mfb_get_mouse_scroll_y(window);
 	display.Pointer(inside ? int(x * display.Width() / width) : -1,
-	                inside ? int(y * display.Height() / height) : -1, inside && down,
-	                inside ? mfb_get_mouse_scroll_y(window) : 0);
+	                inside ? int(y * display.Height() / height) : -1, down,
+	                inside ? scroll : 0,
+	                keys[MFB_KB_KEY_LEFT_SHIFT] || keys[MFB_KB_KEY_RIGHT_SHIFT]);
 }
 } // namespace
 
-void PDEPreview::Show(Display::Source source)
+void PDEPreview::Show(Display& display)
 {
-	if (!Available()) return;
-	const bool camera = bool(source.setCamera);
-	if (source.paint)
-		std::cout << "Drag on the right to paint. Scroll there to resize. 1-4 color, Z undo, Esc finish.\n"
-		          << "Drag on the left to orbit. Scroll there to zoom. C resets the view.\n";
-	else
-		std::cout << "MiniFB: click a heading to focus a view, 0 compare, 1 " << source.names[0]
-		          << ", 2 " << source.names[1] << ", 3 " << source.names[2] << ", Esc close.\n";
-	if (!source.names[3].empty()) std::cout << "4 " << source.names[3] << ". ";
-	if (camera && !source.paint)
-		std::cout << "Drag or use WASD to orbit. Scroll or +/- to zoom. U cycles up axes. C resets.\n";
-	Display display(std::move(source));
-	if (display.Animated())
-		std::cout << "Space pauses or resumes. Left and Right step. R replays. Drag the timeline to seek.\n";
-	std::cout << std::flush;
-
-	std::string title = display.Title();
-	auto* window = mfb_open_ex(title.c_str(), display.Width(), display.Height(), MFB_WF_RESIZABLE);
+	std::cout << "Drag on the right to paint. E erases the visible layer. Shift + erase selects all depths.\n"
+	          << "Drag on the left to orbit. I inspects paths. Z undoes a stroke. Esc finishes editing.\n" << std::flush;
+	auto* window = mfb_open_ex("WoP Brush  /  Gaussian editing", display.Width(), display.Height(), MFB_WF_RESIZABLE);
 	if (!window)
-	{
-		std::cerr << "Could not open the MiniFB preview.\n";
-		return;
-	}
-	using Clock = std::chrono::steady_clock;
-	auto tick = Clock::now();
+		throw std::runtime_error("Could not open the MiniFB editor.");
 	std::array<uint8_t, MFB_KB_KEY_LAST + 1> previous{};
 	unsigned lastWidth = 0, lastHeight = 0;
 	try
 	{
 		do
 		{
-			const auto now = Clock::now();
-			display.Advance(std::chrono::duration<double>(now - tick).count());
-			tick = now;
 			const unsigned w = mfb_get_window_width(window), h = mfb_get_window_height(window);
 			if (w && h && (w != lastWidth || h != lastHeight))
 			{
@@ -108,17 +86,11 @@ void PDEPreview::Show(Display::Source source)
 				break;
 			}
 			const auto& frame = display.Draw();
-			const auto nextTitle = display.Title();
-			if (nextTitle != title)
-			{
-				title = nextTitle;
-				mfb_set_title(window, title.c_str());
-			}
 			// MiniFB reads the buffer synchronously but its C API takes void*.
 			const auto state = mfb_update_ex(window, const_cast<uint32_t*>(frame.data()), display.Width(), display.Height());
 			if (state != MFB_STATE_OK)
 			{
-				if (state != MFB_STATE_EXIT) std::cerr << "MiniFB could not display the field.\n";
+				if (state != MFB_STATE_EXIT) std::cerr << "MiniFB could not display the image.\n";
 				break;
 			}
 		} while (mfb_wait_sync(window));

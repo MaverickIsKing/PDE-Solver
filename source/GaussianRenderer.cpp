@@ -15,37 +15,51 @@ GaussianRenderer::GaussianRenderer(const GaussianScene& scene, int size, unsigne
 	if (size < 1 || size > 2048 || !workers)
 		throw std::invalid_argument("Invalid splat image size or worker count.");
 	mTiles = (size + TILE - 1) / TILE;
-	mDirectional.resize(scene.splats.size());
 }
 
-void GaussianRenderer::SetCamera(const GaussianCamera& camera)
+void GaussianRenderer::SetCamera(const GaussianCamera& camera, bool mirror)
 {
 	if (!std::isfinite(camera.yaw) || !std::isfinite(camera.pitch) || std::abs(camera.pitch) >= 90 ||
 	    !std::isfinite(camera.zoom) || camera.zoom <= 0 || camera.up < -3 || camera.up > 3 || !camera.up)
 		throw std::invalid_argument("Invalid camera rotation or zoom.");
-	const double yaw = glm::radians(camera.yaw), pitch = glm::radians(camera.pitch);
+	const double yaw = glm::radians(camera.yaw), pitch = glm::radians(mirror ? std::max(3.0, camera.pitch) : camera.pitch);
 	Vector3d up(0);
 	up[std::abs(camera.up) - 1] = camera.up > 0 ? 1 : -1;
 	const Vector3d axis = up.x == 0 ? Vector3d(1, 0, 0) : Vector3d(0, 0, 1);
 	const auto radial = std::cos(yaw) * axis + std::sin(yaw) * glm::cross(axis, up);
 	const auto offset = std::cos(pitch) * radial + std::sin(pitch) * up;
-	const Vector3d eye = mBounds.center + offset * (3.75 * mBounds.radius / camera.zoom);
-	Camera projection;
-	projection.Initialize(eye, mBounds.center, up, glm::radians(40.0),
-	                      1e-4 * mBounds.radius, 1e6 * mBounds.radius, mSize, mSize);
+	Vector3d target = mBounds.center;
+	double distance = 3.75 * mBounds.radius / camera.zoom;
+	if (mirror)
+	{
+		// Use a fixed floor under the unedited model. A planar reflector
+		// can be evaluated with a virtual camera, even for hidden surfaces.
+		double floor = DBL_MAX;
+		for (const auto& g : mScene.splats)
+			if (g.Active()) floor = std::min(floor, glm::dot(up, Vector3d(g.center)));
+		const double height = glm::dot(target, up) - floor + 0.04 * mBounds.radius;
+		target -= up * height;
+		distance *= 1.05 + 0.75 * height / mBounds.radius;
+	}
+	mCamera.Initialize(target + distance * offset, target, up, glm::radians(40.0),
+	                   1e-4 * mBounds.radius, 1e6 * mBounds.radius, mSize, mSize);
 
-	SetProjection(projection);
-}
-
-void GaussianRenderer::SetProjection(const Camera& projection)
-{
-	mCamera = projection;
-	const auto& eye = projection.GetPosition();
-	mTileBounds.clear();
-	mEditColors.clear();
+	mLayers = mirror ? 2 : 1;
+	mErased.assign(mScene.splats.size(), 0);
 	mVisibility.clear();
 	mProjected.clear();
-	auto& visible = mProjected;
+	mEditColors.clear();
+	mTileBounds.assign(mLayers * mScene.splats.size(), {});
+	if (!mScene.harmonics.empty()) mDirectional.resize(mTileBounds.size());
+	Project(mCamera, 0);
+	if (mirror) Project(mCamera.Reflected(target, up), uint32_t(mScene.splats.size()));
+	Bin();
+}
+
+void GaussianRenderer::Project(const Camera& projection, uint32_t offset)
+{
+	const auto& eye = projection.GetPosition();
+	const auto first = mProjected.size();
 	const auto bound = [&](double x) { return int(std::clamp(x, 0.0, double(mSize))); };
 	for (size_t i = 0; i < mScene.splats.size(); ++i)
 	{
@@ -69,16 +83,29 @@ void GaussianRenderer::SetProjection(const Camera& projection)
 		const int y0 = bound(y - ry), y1 = bound(std::ceil(y + ry));
 		if (x0 >= x1 || y0 >= y1)
 			continue;
-		mDirectional[i] = mScene.DirectionalColor(i, Vector3f(glm::normalize(Vector3d(g.center) - eye)));
-		visible.push_back({uint32_t(i), x0, x1, y0, y1, x, y, depth, yy / det, -xy / det, xx / det, cutoff});
+		const auto id = offset + uint32_t(i);
+		mTileBounds[id] = {uint8_t(x0 / TILE), uint8_t((x1 - 1) / TILE),
+		                   uint8_t(y0 / TILE), uint8_t((y1 - 1) / TILE)};
+		if (!mDirectional.empty())
+			mDirectional[id] = mScene.DirectionalColor(i, Vector3f(glm::normalize(Vector3d(g.center) - eye)));
+		// Avoid a large vector doubling and a second full-size allocation
+		// when millions of Gaussians actually land in the image.
+		if (mProjected.size() == 1048576) mProjected.reserve(mTileBounds.size());
+		mProjected.push_back({id, x0, x1, y0, y1, x, y, depth, yy / det, -xy / det, xx / det, cutoff});
 	}
-	std::stable_sort(visible.begin(), visible.end(), [](const Projected& a, const Projected& b) {
-		return a.depth < b.depth;
+	// Direct splats always precede the floor. Sort each layer in its own
+	// camera depth order, with repeatable ties and no second scene copy.
+	std::sort(mProjected.begin() + first, mProjected.end(), [](const Projected& a, const Projected& b) {
+		return a.depth == b.depth ? a.id < b.id : a.depth < b.depth;
 	});
+}
 
+void GaussianRenderer::Bin()
+{
+	const auto& visible = mProjected;
 	// Bound both the binning and visibility caches. Large projected
 	// footprints fall back to ordered streaming, with identical alpha math.
-	constexpr size_t BIN_BYTES = 96 * 1024 * 1024, HIT_BYTES = 128 * 1024 * 1024;
+	constexpr size_t BIN_BYTES = 96 * 1024 * 1024;
 	mVisibility.resize(mTiles * mTiles);
 	uint64_t references = 0;
 	for (const auto& p : visible)
@@ -99,33 +126,31 @@ void GaussianRenderer::SetProjection(const Camera& projection)
 		}
 	}
 
-	// An unchanged camera can reuse T*alpha across all comparison views.
-	// Dense tiles keep the cheaper bin and re-evaluate it during rendering.
+	PDEThreads::Run(mVisibility.size(), mWorkers, [&](size_t id) { CacheTile(id); });
+}
+
+void GaussianRenderer::CacheTile(size_t id)
+{
+	// Retain the depth-ordered bins. Erasing an opaque foreground splat
+	// can expose hits that were absent from the early-terminated cache.
+	constexpr size_t HIT_BYTES = 128 * 1024 * 1024;
 	const size_t capacity = HIT_BYTES / (sizeof(Contribution) * mVisibility.size());
-	PDEThreads::Run(mVisibility.size(), mWorkers, [&](size_t id) {
-		auto& tile = mVisibility[id];
-		const bool complete = ForEachHit(id, [&](Contribution hit) {
-			if (tile.hits.size() >= capacity) return false;
-			tile.hits.push_back(hit);
-			return true;
-		});
-		if (complete)
-		{
-			tile.scanAll = false;
-			std::vector<uint32_t>().swap(tile.splats);
-		}
-		else std::vector<Contribution>().swap(tile.hits);
+	auto& tile = mVisibility[id];
+	tile.hits.clear();
+	tile.cached = false;
+	tile.cached = ForEachHit(id, [&](Contribution hit) {
+		if (tile.hits.size() >= capacity) return false;
+		tile.hits.push_back(hit);
+		return true;
 	});
-	if (std::all_of(mVisibility.begin(), mVisibility.end(),
-	                [](const auto& tile) { return !tile.scanAll && tile.splats.empty(); }))
-		std::vector<Projected>().swap(mProjected);
+	if (!tile.cached) std::vector<Contribution>().swap(tile.hits);
 }
 
 template <class Visit>
 bool GaussianRenderer::ForEachHit(size_t id, Visit visit) const
 {
 	const auto& tile = mVisibility[id];
-	if (!tile.scanAll && tile.splats.empty())
+	if (tile.cached)
 	{
 		for (const auto& hit : tile.hits)
 			if (!visit(hit)) return false;
@@ -139,6 +164,9 @@ bool GaussianRenderer::ForEachHit(size_t id, Visit visit) const
 	for (size_t i = 0; i < count && remaining; ++i)
 	{
 		const auto& p = mProjected[tile.scanAll ? i : tile.splats[i]];
+		const bool mirror = p.id >= mScene.splats.size();
+		const auto splat = mirror ? p.id - mScene.splats.size() : p.id;
+		if (mErased[splat]) continue;
 		if (p.x1 <= left || p.x0 >= left + TILE || p.y1 <= top || p.y0 >= top + TILE)
 			continue;
 		for (int y = std::max(top, p.y0); y < std::min(top + TILE, p.y1); ++y)
@@ -152,8 +180,8 @@ bool GaussianRenderer::ForEachHit(size_t id, Visit visit) const
 				const double dx = x + 0.5 - p.x;
 				const double r2 = dx * (p.a * dx + 2 * p.b * dy) + p.c * dy * dy;
 				if (r2 > p.cutoff) continue;
-				const float alpha = std::min(0.99f, mScene.splats[p.id].opacity * float(std::exp(-0.5 * r2)));
-				if (!visit(Contribution{p.id, t * alpha, slot})) return false;
+				const float alpha = std::min(0.99f, mScene.splats[splat].opacity * float(std::exp(-0.5 * r2)));
+				if (!visit(Contribution{p.id, t * alpha * (mirror ? 0.55f : 1.0f), slot})) return false;
 				t *= 1 - alpha;
 				if (t < 1e-4f) --remaining;
 			}
@@ -162,36 +190,10 @@ bool GaussianRenderer::ForEachHit(size_t id, Visit visit) const
 	return true;
 }
 
-std::vector<Vector4f> GaussianRenderer::BackProject(const std::vector<Color>& photo, const std::vector<Color>& rgb) const
-{
-	if (mVisibility.empty() || photo.size() != size_t(mSize) * mSize || rgb.size() != mScene.splats.size())
-		throw std::invalid_argument("Photo, camera and splat counts must match for fitting.");
-	std::vector<Vector4f> gradient(rgb.size(), Vector4f(0));
-	// Each worker owns a whole camera. Reuse its exact compositing weights
-	// for both passes, before the clamping and quantization used for display.
-	for (size_t tile = 0; tile < mVisibility.size(); ++tile)
-	{
-		const int left = int(tile % mTiles) * TILE, top = int(tile / mTiles) * TILE;
-		std::array<Color, TILE * TILE> residual;
-		for (int y = 0; y < TILE && top + y < mSize; ++y)
-			for (int x = 0; x < TILE && left + x < mSize; ++x)
-				residual[y * TILE + x] = photo[(top + y) * mSize + left + x];
-		ForEachHit(tile, [&](const Contribution& hit) {
-			residual[hit.pixel] -= hit.weight * rgb[hit.id];
-			return true;
-		});
-		ForEachHit(tile, [&](const Contribution& hit) {
-			gradient[hit.id] += hit.weight * Vector4f(residual[hit.pixel], 1);
-			return true;
-		});
-	}
-	return gradient;
-}
-
-Color GaussianRenderer::ProjectColor(size_t id, Color dc, bool directional) const
+Color GaussianRenderer::ProjectColor(size_t id, Color dc) const
 {
 	Color rgb = Color(0.5f) + Gaussian::C0 * dc;
-	if (directional) rgb += mDirectional[id];
+	if (!mDirectional.empty()) rgb += mDirectional[id];
 	if (!std::isfinite(glm::length(Vector3d(rgb))))
 		throw std::invalid_argument("Non-finite splat color.");
 	return glm::max(rgb, Color(0));
@@ -211,12 +213,23 @@ void GaussianRenderer::RenderTile(size_t tile, const std::vector<Color>& colors,
 			pixels[(y + top) * mSize + x + left] = Pack(sum[y * TILE + x]);
 }
 
-std::vector<uint32_t> GaussianRenderer::Render(const std::vector<Color>& dc, bool directional) const
+std::vector<Color> GaussianRenderer::ProjectColors(const std::vector<Color>& dc) const
 {
 	if (dc.size() != mScene.splats.size() || mVisibility.empty())
 		throw std::invalid_argument("Set the splat camera and supply all Gaussian colors.");
-	std::vector<Color> colors(dc.size());
-	for (size_t i = 0; i < dc.size(); ++i) colors[i] = ProjectColor(i, dc[i], directional);
+	std::vector<Color> colors(mLayers * dc.size());
+	for (size_t k = 0; k < mLayers; ++k)
+		for (size_t i = 0; i < dc.size(); ++i)
+		{
+			const auto id = k * dc.size() + i;
+			colors[id] = ProjectColor(id, dc[i]);
+		}
+	return colors;
+}
+
+std::vector<uint32_t> GaussianRenderer::Render(const std::vector<Color>& dc) const
+{
+	const auto colors = ProjectColors(dc);
 	std::vector<uint32_t> pixels(mSize * mSize, 0xff000000u);
 	PDEThreads::Run(mVisibility.size(), mWorkers, [&](size_t tile) { RenderTile(tile, colors, pixels); });
 	return pixels;
@@ -231,13 +244,34 @@ std::vector<uint32_t> GaussianRenderer::RenderOriginal() const
 	return Render(dc);
 }
 
-std::vector<GaussianRenderer::Pick> GaussianRenderer::PrepareEditing(const std::vector<Color>& dc)
+void GaussianRenderer::PrepareEditing(const std::vector<Color>& dc, const std::vector<uint8_t>& erased)
 {
-	if (mVisibility.empty() || dc.size() != mScene.splats.size())
-		throw std::invalid_argument("Set the camera and supply all colors before picking.");
-	mTileBounds.assign(dc.size(), Vector4i(mTiles, mTiles, -1, -1));
-	mEditColors.resize(dc.size());
-	for (size_t i = 0; i < dc.size(); ++i) mEditColors[i] = ProjectColor(i, dc[i], true);
+	if (erased.size() != mScene.splats.size()) throw std::invalid_argument("Missing erase flags.");
+	mEditColors = ProjectColors(dc);
+	if (mErased != erased)
+	{
+		mErased = erased;
+		PDEThreads::Run(mVisibility.size(), mWorkers, [&](size_t i) { CacheTile(i); });
+	}
+}
+
+std::vector<GaussianRenderer::Pick> GaussianRenderer::VisibleSplats(bool through) const
+{
+	if (mVisibility.empty()) throw std::logic_error("Set the camera before picking.");
+	if (through)
+	{
+		// Through-erase is an explicit selection of projected centers, at
+		// every depth. It must never select a virtual mirror copy.
+		std::vector<Pick> result;
+		for (size_t i = 0; i < mScene.splats.size(); ++i)
+		{
+			Vector3d p, dx, dy;
+			if (!mErased[i] && mCamera.Project(mScene.splats[i].center, p, dx, dy) &&
+			    p.x >= 0 && p.y >= 0 && p.x < mSize && p.y < mSize)
+				result.push_back({uint32_t(i), int(p.x), int(p.y)});
+		}
+		return result;
+	}
 	// Reuse T * alpha from the renderer. A center projected onto the back
 	// of the model must not win a pick just because it is near the mouse.
 	std::vector<float> best(mScene.splats.size(), 0);
@@ -246,12 +280,8 @@ std::vector<GaussianRenderer::Pick> GaussianRenderer::PrepareEditing(const std::
 	{
 		const int left = int(tile % mTiles) * TILE, top = int(tile / mTiles) * TILE;
 		ForEachHit(tile, [&](const Contribution& hit) {
-			auto& box = mTileBounds[hit.id];
-			box.x = std::min(box.x, left / TILE);
-			box.y = std::min(box.y, top / TILE);
-			box.z = std::max(box.z, left / TILE);
-			box.w = std::max(box.w, top / TILE);
-			if (hit.weight < 0.02f || hit.weight < best[hit.id]) return true;
+			// Pick only the direct view, never a virtual reflection.
+			if (hit.id >= best.size() || hit.weight < 0.02f || hit.weight < best[hit.id]) return true;
 			const Vector2i pos(left + hit.pixel % TILE, top + hit.pixel / TILE);
 			if (hit.weight == best[hit.id])
 			{
@@ -277,29 +307,39 @@ std::vector<GaussianRenderer::Pick> GaussianRenderer::PrepareEditing(const std::
 	return result;
 }
 
-void GaussianRenderer::Repaint(const std::vector<Color>& dc, const std::vector<uint32_t>& changed,
-                               std::vector<uint32_t>& pixels)
+void GaussianRenderer::Repaint(const std::vector<Color>& dc, const std::vector<uint8_t>& erased,
+                               const std::vector<uint32_t>& changed, std::vector<uint32_t>& pixels)
 {
-	if (mTileBounds.empty() || dc.size() != mTileBounds.size() || pixels.size() != size_t(mSize) * mSize)
+	if (mEditColors.empty() || dc.size() != mScene.splats.size() || erased.size() != dc.size() ||
+	    pixels.size() != size_t(mSize) * mSize)
 		throw std::invalid_argument("Prepare editing for this camera before updating the image.");
 	std::vector<bool> marked(mVisibility.size());
 	std::vector<size_t> tiles;
+	bool recache = false;
 	for (const auto id : changed)
 	{
-		const auto& box = mTileBounds.at(id);
-		mEditColors[id] = ProjectColor(id, dc[id], true);
-		for (int y = box.y; y <= box.w; ++y)
-			for (int x = box.x; x <= box.z; ++x)
-			{
-				const size_t tile = y * mTiles + x;
-				if (marked[tile]) continue;
-				marked[tile] = true;
-				tiles.push_back(tile);
-			}
+		if (id >= dc.size()) throw std::out_of_range("Invalid edited splat.");
+		recache |= mErased[id] != erased[id];
+		mErased[id] = erased[id];
+		for (size_t layer = 0; layer < mLayers; ++layer)
+		{
+			const auto slot = id + layer * dc.size();
+			const auto& box = mTileBounds[slot];
+			mEditColors[slot] = ProjectColor(slot, dc[id]);
+			for (int y = box.y0; y <= box.y1; ++y)
+				for (int x = box.x0; x <= box.x1; ++x)
+				{
+					const size_t tile = y * mTiles + x;
+					if (marked[tile]) continue;
+					marked[tile] = true;
+					tiles.push_back(tile);
+				}
+		}
 	}
-	// Reuse the full renderer's compositing order and rounding, including
-	// unchanged layers in front of and behind the new paint.
-	PDEThreads::Run(tiles.size(), mWorkers, [&](size_t i) { RenderTile(tiles[i], mEditColors, pixels); });
+	PDEThreads::Run(tiles.size(), mWorkers, [&](size_t i) {
+		if (recache) CacheTile(tiles[i]);
+		RenderTile(tiles[i], mEditColors, pixels);
+	});
 }
 
 std::vector<float> GaussianRenderer::Coverage() const

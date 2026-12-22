@@ -1,37 +1,43 @@
-# PDE-Solver
+# PDE-Solver · Walk on Probes for Gaussian editing
 
-Paint directly on a 3D Gaussian model with **Walk on Probes (WoP)**. Drag over a wing to add a stripe, then rotate the plane to see the stripe stay on its surface. The solver runs on CPU threads using a work queue based on [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer).
+**How many Gaussian color estimates can use one trajectory?** At 128 paths per splat, a shared trajectory contributed to **9.33 estimates on the plane** and **8.18 on the studio part** on average. The experiment compares independent graph walks, two-site probe walks and the same probe paths shared across estimates.
 
-![Original plane and two red wing stripes painted in the WoP editor](docs/brush-plane.png)
+![Measured RGB error against CPU solve time for three estimators and two scenes](docs/error-time.svg)
 
-## Try it
+Sharing cut median paired RGB error by **54% on the plane** and **50% on the studio part** relative to unshared probes. It cost more time at the same path count and used more memory. At similar median errors, 128 shared paths took 0.91 and 0.53 ms per edit, compared with 2.53 and 1.52 ms for 512 unshared probe paths. These are six-worker CPU solver measurements on an Apple M1.
 
-Launch **PDESolver** in a terminal without arguments. **Press Enter twice** for the plane. For the studio part, enter **4** and accept **edit**. You can also paste the path to a trained 3DGS PLY. Both bundled examples run offline from fitted PLYs.
+[Study, equations and limitations](docs/WalkOnProbes.md) · [Raw paired measurements](docs/brush-timings.csv) · [Graph solver](source/GaussianRGB.cpp)
 
-| Control | Action |
+## Try an edit
+
+Run **PDESolver** in a terminal with no arguments. Press **Enter** for the plane, type **2** for the studio part, or paste a Gaussian PLY path. **S** changes the CPU worker and walk counts. Blank answers accept the defaults.
+
+![The WoP editor adds red stripes to the plane and shows path sharing for the last dab](docs/brush-plane.png)
+
+| Control | Effect |
 | --- | --- |
-| Drag on the right | Paint on the visible surface. Scroll there to resize the brush. |
-| Drag on the left | Orbit both views. Scroll there to zoom. **C** resets the camera. |
-| **1–4** or a swatch | Choose red, blue, gold or green. |
-| **Z** | Undo a whole stroke. The editor remembers the last 16. |
-| **Esc** | Finish editing. **Enter** skips saving. **Y** saves a BMP of the current view and a recolored PLY. |
+| Drag on the right | Paint the visible splats. Scroll there to change the radius. |
+| **1–4** or a swatch | Choose a paint color. |
+| **I** | Inspect the last dab. The top bar shows mean estimates per path, the percentage reaching multiple estimates and solver buffer size. Press again to return. |
+| **E** | Toggle the eraser. Each stroke selects one visible layer. Hold **Shift** when starting a drag to erase centers at every depth. |
+| **Z** | Undo one whole stroke, including deletions. The editor retains the latest 16 strokes. |
+| Drag on the left | Orbit both views. Scroll to zoom. **U** cycles the up axis and **C** resets the view. |
+| **M** | Toggle a simulated flat mirror below the model. Edits update its reflection. |
+| **Esc** | Finish. Press **Enter** to skip saving or **Y** for a new BMP and edited PLY. |
 
-## Why local edits are fast
+The editor keeps the original on the left. Paint changes the constant color coefficients of the selected splats. Erasing removes entire records from the saved PLY. There is no inpainting. If no active splats remain, only a bitmap can be saved. Existing files are protected.
 
-Each brush movement changes the input colors. WoP starts walks only at splats under the brush, reuses estimates between nearby walks and updates the affected image tiles. The top bar shows the number of selected splats and the last solve time.
+## Build offline
 
-| Model | Splats per update | WoP solve | Full-graph PCG solve | WoP including selection and redraw |
-| --- | ---: | ---: | ---: | ---: |
-| Studio part | 123–289 of 89,729 | **1.23 ms** | 4.92 ms | 1.32 ms |
-| Propeller plane | 44–423 of 89,913 | **0.55 ms** | 1.72 ms | 0.67 ms |
+Open this folder in CMake Tools on Windows. Choose **vs2022** or **vs2026**, select a Release build, then run **PDESolver**. The command-line equivalent with Visual Studio 2022 is
 
-Medians on an Apple M1 with six CPU workers. Both solvers met the same RGB error limit of 2/255. The graph and camera were ready before timing. This advantage applies to small edits against a full-graph solve. [Benchmark, assumptions and reproducible strokes](docs/WalkOnProbes.md)
+```powershell
+cmake --preset vs2022
+cmake --build --preset vs2022-release
+.\build\vs2022\Release\PDESolver.exe
+```
 
-## Build
-
-**Windows with CMake Tools** — Open this folder. Select **vs2022** with **vs2022-release** or **vs2026** with **vs2026-release**. Build and run **PDESolver** in a terminal. Use CMake 3.21+ for VS 2022 or 4.2+ for VS 2026.
-
-**macOS and Linux** — Use CMake 3.16+, C++17 and a C compiler. The [MiniFB preview](minifb/README.md) needs a desktop. Its default Linux backend uses X11 and OpenGL development packages.
+With a single-configuration generator on macOS or Linux, use
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -39,12 +45,15 @@ cmake --build build --parallel
 ./build/PDESolver
 ```
 
-The default build produces one application. Keep its `scenes` folder beside it. To collect the executable, data and licenses, use `cmake --install build --config Release --prefix out/package`. Substitute your configured build directory on Windows. Set `BUILD_PDE_PREVIEW=OFF` for headless runs.
+Use C++17 and CMake 3.16 or newer. Presets require CMake 3.21 or newer and the matching generator. The repository includes GLM, MiniFB, the font and [both fitted models](scenes/README.md). The normal build produces one application. There is no download, training or GPU requirement. For machines without a window system, configure with `-DBUILD_PDE_PREVIEW=OFF`. Run `PDESolver --help` for repeatable single edits.
 
-Tests and measurements live in the optional **verify** preset. With CMake 3.21+ run `cmake --preset verify`, `cmake --build --preset verify`, then `ctest --preset verify`.
+## Reproduce the experiment
 
-## Other PDE examples
+```sh
+cmake --preset verify
+cmake --build --preset verify --parallel
+ctest --preset verify
+cmake --build --preset verify --target compare_brush
+```
 
-Choose **1** for Spot, **2** for the cube or **3** for Blub to open the [mesh and heat problems](docs/Examples.md). The [Gaussian guide](docs/Gaussian.md) covers diffusion, volume fields and restoration. Choose **11** on the plane or studio part for the [six-camera validation](docs/Comparison.md).
-
-See the [method notes](docs/Method.md) and [asset and dependency credits](docs/Examples.md#where-the-extension-lives). The studio example uses [T-LESS under CC BY 4.0](scenes/mesh/studio/README.md).
+The study prints the paired results and writes `build/verify/brush-timings.csv`. The optional `scale_brush` target runs a separate ten-million-splat stress test. The camera and dynamic CPU work queue follow [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer). The graph adaptation draws on [Huang et al.](https://t7imal.github.io/projects/2026wop/) and [GaussPDE](https://arxiv.org/abs/2609.27264).

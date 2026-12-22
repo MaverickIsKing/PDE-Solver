@@ -1,33 +1,58 @@
-#include "GaussianGraph.h"
+#include "GaussianRGB.h"
 #include "PDEThreads.h"
-#include <limits>
-#include <stdexcept>
-#include <unordered_map>
 
 namespace
 {
-using Node = GaussianGraph::Node;
-using RGB = GaussianGraph::RGB;
-using Step = GaussianGraph::RGBStep;
+using Method = GaussianRGB::Method;
+constexpr uint32_t NONE = GaussianRGB::END, LAST = NONE - 1;
 
-void CheckField(size_t n, const RGB& colors, double rate, unsigned workers)
+// Flat maps keep the temporary storage proportional to the local query.
+// Values are dense indices assigned in insertion order.
+class Index
 {
-	if (colors.size() != n || !workers || !(rate > 0 && std::isfinite(rate)))
-		throw std::invalid_argument("Expected one RGB value per graph node, positive strength and CPU workers.");
-}
+	struct Entry { uint32_t key = NONE, value = 0; };
+	std::vector<Entry> mTable;
+	uint32_t mSize = 0;
 
-void CheckWalk(const PDESolver::Options& sampling)
-{
-	if (sampling.method != PDESolver::WALK_ON_PROBES || sampling.walks < 1)
-		throw std::invalid_argument("Use at least one walk per RGB probe.");
-}
+	size_t Slot(uint32_t id) const
+	{
+		const auto mask = mTable.size() - 1;
+		size_t i = (id * 0x9e3779b9u) & mask;
+		while (mTable[i].key != NONE && mTable[i].key != id) i = (i + 1) & mask;
+		return i;
+	}
 
-// SplitMix64 avoids constructing a large generator for each short path.
-// A stream belongs to a graph row, independent of which worker claims it.
+public:
+	explicit Index(size_t limit)
+	{
+		if (!limit) return;
+		size_t capacity = 2;
+		while (capacity < 2 * limit) capacity *= 2;
+		mTable.resize(capacity);
+	}
+
+	uint32_t Insert(uint32_t id)
+	{
+		auto& e = mTable[Slot(id)];
+		if (e.key == NONE) e = {id, mSize++};
+		return e.value;
+	}
+	uint32_t Find(uint32_t id) const
+	{
+		const auto& e = mTable[Slot(id)];
+		return e.key == id ? e.value : NONE;
+	}
+	size_t Size() const { return mSize; }
+	size_t Bytes() const { return mTable.capacity() * sizeof(Entry); }
+};
+
+// SplitMix64. Each trajectory owns its random stream. In particular the
+// first stratified edge stays identical even when the walk length changes.
 struct Stream
 {
 	uint64_t state;
-	Stream(uint32_t row, uint64_t seed) : state((uint64_t(row) + 1) * 0x632be59bd9b4e019ULL + seed) {}
+	Stream(uint32_t row, int path, uint64_t seed)
+	    : state((uint64_t(row) * 2048 + path + 1) * 0x632be59bd9b4e019ULL + seed) {}
 
 	double Random01()
 	{
@@ -38,336 +63,240 @@ struct Stream
 	}
 };
 
-constexpr size_t GROUP = 16;
-constexpr uint32_t NONE = std::numeric_limits<uint32_t>::max();
-
-// Crossing i -> j enters the two-node probe {i,j} at j. Divide the
-// screened system by rate. With a = m_i/rate + degree_i, row j of the
-// inverse is proportional to (w, a). This sums every bounce on the
-// internal edge exactly. The determinant cancels in the three masses.
-template <typename Lookup>
-Vector3d Trace(uint32_t i, const std::vector<Node>& nodes, const RGB& observed, double rate,
-               const Lookup& lookup, double start, Stream& rng, uint64_t& reused)
+size_t Pick(const GaussianGraph::Node& row, double r, uint32_t exclude = NONE)
 {
-	uint32_t skip = NONE;
-	double r = start * nodes[i].degree;
-	const double inverse = 1 / rate;
+	size_t result = row.edges.size();
+	for (size_t k = 0; k < row.edges.size(); ++k)
+	{
+		const auto& edge = row.edges[k];
+		if (edge.to == exclude) continue;
+		result = k;
+		r -= edge.weight;
+		if (r <= 0) break;
+	}
+	if (result == row.edges.size()) throw std::logic_error("Graph walk has no exit.");
+	return result;
+}
+
+struct Counts { size_t paths = 0, steps = 0, deposits = 0; };
+
+// Record the entry into j BEFORE drawing the next exit. A trajectory's
+// terminal color is a sample of u_j conditional on this prefix.
+template<bool probes, class Visit, class Source>
+Vector3d Trace(const GaussianGraph& graph, uint32_t i, size_t edge, Stream& rng,
+               Visit visit, Source source, Counts& count)
+{
+	constexpr double inverse = 1 / GaussianRGB::STRENGTH;
+	const auto* from = &graph.Get(i);
 	for (int step = 0; step < 100000; ++step)
 	{
-		const auto& from = nodes[i];
-		uint32_t j = NONE;
-		double w = 0;
-		for (const auto& e : from.edges)
-			if (e.to != skip)
-			{
-				j = e.to;
-				w = e.weight;
-				r -= w;
-				if (r <= 0) break;
-			}
-		if (j == NONE)
-			throw std::runtime_error("RGB probe has no exit.");
-		// The decision depends only on the row ID. A completed estimate
-		// has the required expectation and cannot depend on this path.
-		if (const auto* known = lookup(j))
+		++count.steps;
+		const auto [j, w] = from->edges[edge];
+		visit(j);
+		const auto& to = graph.Get(j);
+		const double mj = to.mass * inverse;
+		if constexpr (!probes)
 		{
-			++reused;
-			return *known;
-		}
-		const auto& to = nodes[j];
-		const double mi = from.mass * inverse, mj = to.mass * inverse;
-		const double a = mi + from.degree;
-		const double stop = a * mj + w * mi;
-		const double forward = a * (to.degree - w), back = w * (from.degree - w);
-		if (!(stop > 0 && std::isfinite(stop + forward + back)))
-			throw std::runtime_error("Ill-conditioned RGB probe. Check confidence and strength.");
-		r = rng.Random01() * (stop + forward + back) - stop;
-		if (r <= 0 || (forward == 0 && back == 0))
-			return (observed[j] * (a * mj) + observed[i] * (w * mi)) / stop;
-
-		// Conditional on this exit, the remainder is uniform across its
-		// outside edges. Carry it into the next step without resampling.
-		if (r <= forward || back == 0)
-		{
-			r /= a;
-			skip = i;
+			// Conventional absorption at j, otherwise a weighted neighbor.
+			const double r = rng.Random01() * (mj + to.degree) - mj;
+			if (r <= 0 || !to.degree) return source(j);
+			edge = Pick(to, r);
 			i = j;
+			from = &to;
 		}
 		else
 		{
-			r = (r - forward) / w;
-			skip = j;
+			// Enter {i,j} at j. Row j of the inverse of its 2x2 system is
+			// proportional to (w,a). This integrates all internal bounces.
+			const double mi = from->mass * inverse, a = mi + from->degree;
+			const double stop = a * mj + w * mi;
+			const double forward = a * (to.degree - w), back = w * (from->degree - w);
+			if (!(stop > 0 && std::isfinite(stop + forward + back)))
+				throw std::runtime_error("Ill-conditioned two-site probe.");
+			const double r = rng.Random01() * (stop + forward + back) - stop;
+			if (r <= 0 || (!forward && !back))
+				return (w * mi * source(i) + a * mj * source(j)) / stop;
+			// Conditional on the exit side, the remaining random number
+			// is uniform over the total weight of its outside edges.
+			if (r <= forward || !back)
+			{
+				edge = Pick(to, r / a, i);
+				i = j;
+				from = &to;
+			}
+			else edge = Pick(*from, (r - forward) / w, j);
 		}
 	}
-	throw std::runtime_error("RGB walk exceeded the step limit. Reduce the smoothing strength.");
+	throw std::runtime_error("Graph walk exceeded the step limit.");
 }
 
-struct Counts
+// One pool per deterministic work group. The next field links the first
+// visits of the current path. Reset it on deposit to avoid allocating a
+// path list or counting returns to a site as independent observations.
+struct Pool
 {
-	uint64_t starts = 0, reused = 0;
+	Vector3d sum{0};
+	uint32_t visits = 0, next = NONE;
 };
 
-template <typename Lookup>
-Vector3d Sample(uint32_t i, const std::vector<Node>& nodes, const RGB& observed, double rate,
-                const PDESolver::Options& sampling, const Lookup& lookup, Counts& count)
+struct Launch
 {
-	const auto& node = nodes[i];
-	if (node.degree == 0) return observed[i];
-	++count.starts;
-	Stream rng(i, sampling.seed);
-	Vector3d sum(0);
-	for (int path = 0; path < sampling.walks; ++path)
-	{
-		// Stratify the first exit. Each interval has equal probability.
-		const double start = (path + rng.Random01()) / sampling.walks;
-		sum += Trace(i, nodes, observed, rate, lookup, start, rng, count.reused);
-	}
-	// Integrate the possibility of absorption at the launch point.
-	return (observed[i] * node.mass + rate * node.degree * sum / double(sampling.walks)) /
-	       (node.mass + rate * node.degree);
-}
+	std::array<uint32_t, GaussianGraph::K> site{};
+	std::array<uint16_t, GaussianGraph::K> starts{};
+};
 
-void Total(Step& result, const std::vector<Counts>& counts, int walks)
+template<Method method>
+GaussianRGB::Result Solve(const GaussianGraph& graph, const std::vector<uint32_t>& ids,
+                          const std::vector<Vector3d>& changes, const GaussianRGB::Options& sampling,
+                          unsigned workers, GaussianRGB::Routes* routes)
 {
-	for (const auto& c : counts)
+	constexpr bool share = method == Method::Shared;
+	const size_t n = ids.size();
+	GaussianRGB::Result result;
+	if (routes) routes->assign(n, {});
+	if (!n) return result;
+	result.delta.resize(n);
+	Index inputs(n), donors(share ? std::min(graph.Size(), n * GaussianGraph::K) : 0);
+	std::vector<Launch> launches(share ? n : 0);
+	for (size_t k = 0; k < n; ++k)
 	{
-		result.probes += c.starts;
-		result.reused += c.reused;
+		if (inputs.Insert(ids[k]) != k) throw std::invalid_argument("Duplicate Gaussian in query.");
+		if constexpr (share)
+		{
+			const auto& edges = graph.Get(ids[k]).edges;
+			for (size_t e = 0; e < edges.size(); ++e)
+				launches[k].site[e] = donors.Insert(edges[e].to);
+		}
 	}
-	result.paths = result.probes * uint64_t(walks);
-}
+	const auto source = [&](uint32_t id) -> Vector3d {
+		const auto k = inputs.Find(id);
+		return k == NONE ? Vector3d(0) : changes[k];
+	};
+	const auto absorption = [](const GaussianGraph::Node& row) {
+		return row.mass / (row.mass + GaussianRGB::STRENGTH * row.degree);
+	};
 
-constexpr size_t TILE = 512;
-Vector3d Neighbors(const Node& node, const RGB& values)
-{
-	Vector3d sum(0);
-	for (const auto& e : node.edges)
-		sum += e.weight * values[e.to];
-	return sum;
+	// The same groups are reduced in the same order on every CPU. The
+	// renderer's worker loop assigns groups dynamically, without atomics
+	// on the RGB sums. Each lane handles at most ceil(10M/24)*2048 paths.
+	const size_t groups = std::min<size_t>(24, n);
+	std::vector<Counts> stats(groups);
+	std::vector<Pool> pools(groups * donors.Size());
+	PDEThreads::Run(groups, workers, [&](size_t lane) {
+		auto& count = stats[lane];
+		const auto base = lane * donors.Size();
+		for (size_t q = lane; q < n; q += groups)
+		{
+			const auto id = ids[q];
+			const auto& row = graph.Get(id);
+			if (!row.degree)
+			{
+				result.delta[q] = changes[q];
+				continue;
+			}
+			Vector3d sum(0);
+			for (int path = 0; path < sampling.walks; ++path)
+			{
+				Stream rng(id, path, sampling.seed);
+				const double r = (path + rng.Random01()) / sampling.walks;
+				const auto edge = Pick(row, r * row.degree);
+				if constexpr (share) ++launches[q].starts[edge];
+				uint32_t head = LAST;
+				const auto visit = [&](uint32_t j) {
+					if (routes) (*routes)[q].push_back(j);
+					if constexpr (share)
+					{
+						const auto site = donors.Find(j);
+						if (site == NONE) return;
+						auto& pool = pools[base + site];
+						if (pool.next == NONE)
+						{
+							pool.next = head;
+							head = site;
+						}
+					}
+				};
+				const auto rgb = Trace<method != Method::Independent>(graph, id, edge, rng, visit, source, count);
+				++count.paths;
+				if (routes) (*routes)[q].push_back(NONE);
+				if constexpr (share)
+				{
+					while (head != LAST)
+					{
+						auto& pool = pools[base + head];
+						head = pool.next;
+						pool.next = NONE;
+						pool.sum += rgb;
+						++pool.visits;
+						++count.deposits;
+					}
+				}
+				else sum += rgb;
+			}
+			if constexpr (!share)
+			{
+				const auto stay = absorption(row);
+				result.delta[q] = stay * changes[q] + ((1 - stay) / sampling.walks) * sum;
+			}
+		}
+	});
+
+	if constexpr (share)
+	{
+		// Collapse the independent first arrivals at j. Use exactly the
+		// original first-edge counts to reconstruct every requesting q.
+		for (size_t s = 0; s < donors.Size(); ++s)
+		{
+			Vector3d total(0);
+			size_t visits = 0;
+			for (size_t lane = 0; lane < groups; ++lane)
+			{
+				const auto& pool = pools[lane * donors.Size() + s];
+				total += pool.sum;
+				visits += pool.visits;
+			}
+			if (visits) pools[s].sum = total / double(visits);
+		}
+		for (size_t q = 0; q < n; ++q)
+		{
+			const auto& row = graph.Get(ids[q]);
+			if (!row.degree) continue;
+			Vector3d sum(0);
+			const auto& launch = launches[q];
+			for (size_t e = 0; e < row.edges.size(); ++e)
+				if (launch.starts[e]) sum += double(launch.starts[e]) * pools[launch.site[e]].sum;
+			const auto stay = absorption(row);
+			result.delta[q] = stay * changes[q] + ((1 - stay) / sampling.walks) * sum;
+		}
+	}
+	for (const auto& c : stats)
+	{
+		result.paths += c.paths;
+		result.steps += c.steps;
+		result.deposits += c.deposits;
+	}
+	// All solver-owned heap arrays coexist here. Measure their allocated
+	// capacities, excluding caller inputs, shared geometry and audit logs.
+	result.bytes = inputs.Bytes() + donors.Bytes() + launches.capacity() * sizeof(Launch) +
+	               pools.capacity() * sizeof(Pool) + stats.capacity() * sizeof(Counts) +
+	               result.delta.capacity() * sizeof(Vector3d);
+	return result;
 }
 } // namespace
 
-GaussianGraph::RGBStep GaussianGraph::QueryRGB(const RGB& observed, double rate, const PDESolver::Options& sampling,
-                                               const std::vector<uint32_t>& queries, unsigned workers, bool reuse) const
+GaussianRGB::Result GaussianRGB::Query(const std::vector<uint32_t>& ids, const std::vector<Vector3d>& changes,
+                                      const Options& sampling, unsigned workers, Method method, Routes* routes) const
 {
-	CheckField(mNodes.size(), observed, rate, workers);
-	CheckWalk(sampling);
-	RGBStep result;
-	result.estimate.resize(queries.size());
-	if (queries.empty()) return result;
-
-	// Duplicate requests refer to the same random estimate. Preserve input
-	// order and count only unique launches. Never allocate a graph-sized map.
-	std::unordered_map<uint32_t, size_t> selected;
-	std::vector<uint32_t> rows;
-	for (auto i : queries)
+	if (!workers || ids.size() != changes.size() || sampling.walks < 1 || sampling.walks > 2048)
+		throw std::invalid_argument("Supply one RGB change per splat, 1 to 2048 walks and a positive worker count.");
+	for (size_t i = 0; i < ids.size(); ++i)
+		if (ids[i] >= mGraph.Size() || mGraph.Erased()[ids[i]] || !std::isfinite(glm::length(changes[i])))
+			throw std::invalid_argument("Invalid RGB change or erased splat.");
+	switch (method)
 	{
-		if (i >= mNodes.size()) throw std::out_of_range("Unknown RGB graph row.");
-		if (selected.emplace(i, rows.size()).second) rows.push_back(i);
+	case Method::Independent: return Solve<Method::Independent>(mGraph, ids, changes, sampling, workers, routes);
+	case Method::Probes: return Solve<Method::Probes>(mGraph, ids, changes, sampling, workers, routes);
+	case Method::Shared: return Solve<Method::Shared>(mGraph, ids, changes, sampling, workers, routes);
 	}
-	const size_t n = rows.size();
-	RGB estimates(n);
-	std::vector<Counts> counts(n);
-
-	// Widely scattered queries rarely meet on a short screened walk. Skip
-	// synchronization unless the request has at least one internal
-	// neighbor per row on average. The estimator is valid either way.
-	size_t neighbors = 0;
-	if (reuse)
-		for (auto i : rows)
-		{
-			for (const auto& e : mNodes[i].edges) neighbors += selected.count(e.to);
-			if (neighbors >= n) break;
-		}
-	if (neighbors < n)
-	{
-		PDEThreads::Run(n, workers, [&](size_t q) {
-			const auto miss = [](uint32_t) -> const Vector3d* { return nullptr; };
-			estimates[q] = Sample(rows[q], mNodes, observed, rate, sampling, miss, counts[q]);
-		});
-	}
-	else
-	{
-		// A collision in this direct-mapped cache only costs a missed reuse.
-		size_t capacity = 1;
-		while (capacity < n) capacity *= 2;
-		capacity *= 4;
-		std::vector<size_t> cache(capacity, n);
-		const auto lookup = [&](uint32_t j) -> const Vector3d* {
-			const auto q = cache[j & (capacity - 1)];
-			return q < n && rows[q] == j ? &estimates[q] : nullptr;
-		};
-		size_t first = 0;
-		for (size_t last : {n / 8, n * 3 / 8, n})
-		{
-			PDEThreads::Run(last - first, workers, [&](size_t index) {
-				const size_t q = first + index;
-				estimates[q] = Sample(rows[q], mNodes, observed, rate, sampling, lookup, counts[q]);
-			});
-			for (size_t q = first; q < last; ++q) cache[rows[q] & (capacity - 1)] = q;
-			first = last;
-		}
-	}
-	for (size_t q = 0; q < queries.size(); ++q)
-	{
-		const auto& value = estimates[selected.at(queries[q])];
-		if (!std::isfinite(glm::dot(value, value))) throw std::invalid_argument("Non-finite RGB sample.");
-		result.estimate[q] = value;
-	}
-	Total(result, counts, sampling.walks);
-	return result;
-}
-
-GaussianGraph::RGBStep GaussianGraph::SolveEdgeProbes(const RGB& observed, double rate, const PDESolver::Options& sampling,
-                                                      unsigned workers, bool reuse) const
-{
-	const size_t n = mNodes.size();
-	CheckField(n, observed, rate, workers);
-	CheckWalk(sampling);
-	RGBStep result;
-	auto& colors = result.estimate;
-	colors.resize(n);
-	std::vector<Counts> counts((n + TILE - 1) / TILE);
-	// Interleave three passes in spatial order. The first two splats of
-	// each group use independent walks. Each later pass can stop at any
-	// completed row. Workers never read rows being updated by their peers.
-	size_t first = 0;
-	for (size_t last : {size_t(2), size_t(6), GROUP})
-	{
-		PDEThreads::Run(counts.size(), workers, [&](size_t tile) {
-			const size_t end = std::min(n, (tile + 1) * TILE);
-			Counts local;
-			for (size_t base = tile * TILE; base < end; base += GROUP)
-				for (size_t i = base + first; i < std::min(base + last, end); ++i)
-				{
-					if (!std::isfinite(glm::dot(observed[i], observed[i])))
-						throw std::invalid_argument("Non-finite RGB value.");
-					const auto lookup = [&](uint32_t j) { return reuse && j % GROUP < first ? &colors[j] : nullptr; };
-					colors[i] = Sample(uint32_t(i), mNodes, observed, rate, sampling, lookup, local);
-				}
-			counts[tile].starts += local.starts;
-			counts[tile].reused += local.reused;
-		});
-		first = last;
-	}
-	Total(result, counts, sampling.walks);
-	return result;
-}
-
-void GaussianGraph::RefineRGB(const RGB& observed, RGB& estimate, double rate, int sweeps, unsigned workers) const
-{
-	const size_t n = mNodes.size();
-	CheckField(n, observed, rate, workers);
-	if (estimate.size() != n || &estimate == &observed || sweeps < 0)
-		throw std::invalid_argument("Use separate RGB buffers and a nonnegative refinement count.");
-	if (!sweeps) return;
-	// F(u) conditions on the next exit by summing all neighbor weights.
-	// The two-step extrapolation preserves the same fixed point. This
-	// deterministic pass reduces sampling variance without calling PCG.
-	RGB previous(n);
-	for (int k = 0; k < sweeps; ++k)
-	{
-		PDEThreads::RunRows<TILE>(n, workers, [&](size_t i) {
-			const auto& node = mNodes[i];
-			const auto value = (observed[i] * node.mass + rate * Neighbors(node, estimate)) /
-			                   (node.mass + rate * node.degree);
-			previous[i] = k ? value + 0.55 * (value - previous[i]) : value;
-		});
-		estimate.swap(previous);
-	}
-}
-
-// Jacobi-preconditioned CG with independent channel coefficients. Compute
-// all three matrix products in one pass. Fixed-size partial sums make the
-// reduction order independent of the worker count.
-GaussianGraph::RGB GaussianGraph::ImplicitRGB(const RGB& observed, double rate, unsigned workers, int iterations) const
-{
-	const size_t n = mNodes.size();
-	CheckField(n, observed, rate, workers);
-	if (iterations < 0 || iterations > 4096)
-		throw std::invalid_argument("Use 0 to converge or a PCG budget of 1 to 4096 iterations.");
-
-	struct Sum
-	{
-		Vector3d dot{0}, residual2{0}, rhs2{0};
-	};
-	std::vector<Sum> partial((n + TILE - 1) / TILE);
-	const auto reduce = [&](auto evaluate) {
-		PDEThreads::Run(partial.size(), workers, [&](size_t tile) {
-			Sum sum;
-			const size_t end = std::min(n, (tile + 1) * TILE);
-			for (size_t i = tile * TILE; i < end; ++i)
-				evaluate(i, sum);
-			partial[tile] = sum;
-		});
-		Sum total;
-		for (const auto& s : partial)
-		{
-			total.dot += s.dot;
-			total.residual2 += s.residual2;
-			total.rhs2 += s.rhs2;
-		}
-		return total;
-	};
-	const auto lap = [&](const RGB& x, size_t i) {
-		const auto& node = mNodes[i];
-		return node.degree * x[i] - Neighbors(node, x);
-	};
-	RGB x(observed), r(n), direction(n), applied(n);
-	std::vector<double> inverse(n);
-	auto state = reduce([&](size_t i, Sum& sum) {
-		const auto& a = mNodes[i];
-		inverse[i] = 1 / (a.mass + rate * a.degree);
-		const auto rhs = a.mass * observed[i];
-		r[i] = -rate * lap(observed, i);
-		direction[i] = inverse[i] * r[i];
-		sum.dot += r[i] * direction[i];
-		sum.residual2 += r[i] * r[i];
-		sum.rhs2 += rhs * rhs;
-	});
-	const Vector3d tolerance = 1e-22 * state.rhs2;
-	bool active[3] = {true, true, true};
-	for (int step = 0; step <= 4096; ++step)
-	{
-		// A constant or zero color channel may be converged at entry.
-		for (int c = 0; c < 3; ++c)
-		{
-			if (!std::isfinite(state.residual2[c]) || !std::isfinite(tolerance[c]))
-				throw std::invalid_argument("Non-finite RGB system.");
-			active[c] = active[c] && state.residual2[c] > tolerance[c];
-		}
-		if ((!active[0] && !active[1] && !active[2]) || (iterations && step == iterations))
-			return x;
-		if (step == 4096) break;
-
-		const auto denominator = reduce([&](size_t i, Sum& sum) {
-			applied[i] = mNodes[i].mass * direction[i] + rate * lap(direction, i);
-			sum.dot += direction[i] * applied[i];
-		}).dot;
-		Vector3d alpha(0);
-		for (int c = 0; c < 3; ++c)
-			if (active[c])
-			{
-				if (!(denominator[c] > 0 && std::isfinite(denominator[c]) && state.dot[c] > 0))
-					throw std::runtime_error("Invalid RGB PCG direction.");
-				alpha[c] = state.dot[c] / denominator[c];
-			}
-		const auto next = reduce([&](size_t i, Sum& sum) {
-			x[i] += alpha * direction[i];
-			r[i] -= alpha * applied[i];
-			sum.dot += inverse[i] * r[i] * r[i];
-			sum.residual2 += r[i] * r[i];
-		});
-		if (iterations != step + 1)
-		{
-			Vector3d beta(0);
-			for (int c = 0; c < 3; ++c)
-				if (active[c]) beta[c] = next.dot[c] / state.dot[c];
-			PDEThreads::RunRows<TILE>(n, workers, [&](size_t i) {
-				direction[i] = inverse[i] * r[i] + beta * direction[i];
-			});
-		}
-		state = next;
-	}
-	throw std::runtime_error("RGB PCG did not converge. Check splat confidence or reduce smoothing.");
+	throw std::invalid_argument("Unknown graph walk method.");
 }

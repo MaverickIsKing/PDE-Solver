@@ -10,4 +10,6 @@ struct BrushStroke
 	int x0, y0, x, y, radius;
 	uint32_t color;
 	bool begin;
+	bool erase = false;
+	bool through = false;
 };
