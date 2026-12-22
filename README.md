@@ -1,59 +1,212 @@
-# PDE-Solver · Walk on Probes for Gaussian editing
+# PDE-Solver
 
-**How many Gaussian color estimates can use one trajectory?** At 128 paths per splat, a shared trajectory contributed to **9.33 estimates on the plane** and **8.18 on the studio part** on average. The experiment compares independent graph walks, two-site probe walks and the same probe paths shared across estimates.
+`PDESolver` uses Monte Carlo walks to solve steady fields and the time-dependent heat equation on closed 3D triangle meshes. It shares the scene objects, primitives, ray queries and BVH design of [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer). MiniFB displays the estimate, the exact solution and the absolute error.
 
-![Measured RGB error against CPU solve time for three estimators and two scenes](docs/error-time.svg)
+**Try the heat equation.** Press Enter for Spot, choose **7** at the problem prompt, then choose **1** for Walk on Probes or **2** for Walk on Spheres. Press Enter for the remaining settings.
 
-Sharing cut median paired RGB error by **54% on the plane** and **50% on the studio part** relative to unshared probes. It cost more time at the same path count and used more memory. At similar median errors, 128 shared paths took 0.91 and 0.53 ms per edit, compared with 2.53 and 1.52 ms for 512 unshared probe paths. These are six-worker CPU solver measurements on an Apple M1.
+![Walk on Probes heat diffusion on Spot with the estimate, exact solution and absolute error](docs/heat-probes.gif)
 
-[Study, equations and limitations](docs/WalkOnProbes.md) · [Raw paired measurements](docs/brush-timings.csv) · [Graph solver](source/GaussianRGB.cpp)
+## Build and run
 
-## Try an edit
+### Windows with CMake Tools
 
-Run **PDESolver** in a terminal with no arguments. Press **Enter** for the plane, type **2** for the studio part, or paste a Gaussian PLY path. **S** changes the CPU worker and walk counts. Blank answers accept the defaults.
+1. Open the `PDE-Solver` folder containing `CMakeLists.txt`. With Visual Studio 2026 and CMake 4.2 or newer, select the `vs2026` configure preset and the `vs2026-release` build preset. You can also configure with your installed C++17 toolchain.
+2. Build the project and select **PDESolver** as the launch target. Run it in a terminal that accepts keyboard input. Leave the launch arguments empty.
+3. Press **Enter** through the prompts to preview the harmonic field on Spot without saving files. To reproduce the animation above, choose **7** at the problem prompt, **1** at the method prompt and accept the remaining defaults.
+4. Press **1**, **2** or **3** in MiniFB to view one field, **0** to compare and **Esc** to return to the terminal. Press **Y** to set up another solve or **Enter** to finish.
 
-![The WoP editor adds red stripes to the plane and shows path sharing for the last dab](docs/brush-plane.png)
+The program uses [PDEMain.cpp](source/PDEMain.cpp) as its entry point. Run the test suite through CTest.
 
-| Control | Effect |
-| --- | --- |
-| Drag on the right | Paint the visible splats. Scroll there to change the radius. |
-| **1–4** or a swatch | Choose a paint color. |
-| **I** | Inspect the last dab. The top bar shows mean estimates per path, the percentage reaching multiple estimates and solver buffer size. Press again to return. |
-| **E** | Toggle the eraser. Each stroke selects one visible layer. Hold **Shift** when starting a drag to erase centers at every depth. |
-| **Z** | Undo one whole stroke, including deletions. The editor retains the latest 16 strokes. |
-| Drag on the left | Orbit both views. Scroll to zoom. **U** cycles the up axis and **C** resets the view. |
-| **M** | Toggle a simulated flat mirror below the model. Edits update its reflection. |
-| **Esc** | Finish. Press **Enter** to skip saving or **Y** for a new BMP and edited PLY. |
+### macOS and Linux
 
-The editor keeps the original on the left. Paint changes the constant color coefficients of the selected splats. Erasing removes entire records from the saved PLY. There is no inpainting. If no active splats remain, only a bitmap can be saved. Existing files are protected.
-
-## Build offline
-
-Open this folder in CMake Tools on Windows. Choose **vs2022** or **vs2026**, select a Release build, then run **PDESolver**. The command-line equivalent with Visual Studio 2022 is
-
-```powershell
-cmake --preset vs2022
-cmake --build --preset vs2022-release
-.\build\vs2022\Release\PDESolver.exe
-```
-
-With a single-configuration generator on macOS or Linux, use
+Use CMake 3.16 or newer, a C++17 compiler and a C compiler for MiniFB. The preview needs a desktop display. On Linux the default MiniFB backend uses X11 and OpenGL development packages. See the [MiniFB platform notes](minifb/README.md).
 
 ```sh
+git clone git@github.com:MaverickIsKing/PDE-Solver.git
+cd PDE-Solver
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
+(cd build && ctest --output-on-failure)
+```
+
+Run the solver from the repository root.
+
+```sh
 ./build/PDESolver
 ```
 
-Use C++17 and CMake 3.16 or newer. Presets require CMake 3.21 or newer and the matching generator. The repository includes GLM, MiniFB, the font and [both fitted models](scenes/README.md). The normal build produces one application. There is no download, training or GPU requirement. For machines without a window system, configure with `-DBUILD_PDE_PREVIEW=OFF`. Run `PDESolver --help` for repeatable single edits.
-
-## Reproduce the experiment
+MiniFB is on by default. To build on a machine without window libraries, disable `BUILD_PDE_PREVIEW`.
 
 ```sh
-cmake --preset verify
-cmake --build --preset verify --parallel
-ctest --preset verify
-cmake --build --preset verify --target compare_brush
+cmake -S . -B build/headless -DBUILD_PDE_PREVIEW=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build/headless --parallel
+(cd build/headless && ctest --output-on-failure)
+./build/headless/PDESolver
 ```
 
-The study prints the paired results and writes `build/verify/brush-timings.csv`. The optional `scale_brush` target runs a separate ten-million-splat stress test. The camera and dynamic CPU work queue follow [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer). The graph adaptation draws on [Huang et al.](https://t7imal.github.io/projects/2026wop/) and [GaussPDE](https://arxiv.org/abs/2609.27264).
+## Heat playback
+
+Option **7** uses the same method menu as the six steady problems. The walk samples the initial temperature if it runs out of time inside a sphere, or the boundary temperature if it reaches the surface first.
+
+| Method | How heat is sampled |
+| --- | --- |
+| **1 · [Walk on Probes](docs/heat-probes.gif)** | Nearby points share paths from fixed probe surfaces. Each point samples its own travel time to a shared exit. The terminal reports probe counts, reused exits and RMSE with and without reuse. |
+| **2 · [Walk on Spheres](docs/heat-playback.gif)** | Each point launches its own paths. This is the first-run default for heat. |
+
+The initial hot spot is a Gaussian centered at the slice sample farthest from the mesh boundary. Walks explore all three dimensions. The solver reuses each path across display times, so the same seed gives the same final field at any frame count. MiniFB compares every frame with the [analytic heat solution](docs/Method.md#time-dependent-heat-equation).
+
+| Heat setting | Default | Effect |
+| --- | ---: | --- |
+| Thermal diffusivity | 0.1 | Larger positive values spread heat faster. Lengths use the longest half-extent of the mesh as one unit. |
+| End time | 0.2 | The simulated interval starts at zero and ends at this positive time. |
+| Frames | 61 | Choose 2–241 snapshots including both endpoints. More frames smooth playback. |
+| Heat image size | 80 | Choose 8–160 pixels per side. Larger images sample more points on the slice. |
+| Slice X | Midpoint | Select the section to display and the plane containing the initial hot spot. |
+| Walks | 128 | Launches per probe for WoP or per point for WoS. Try 32 for a quick preview or 512 to reduce sampling noise. |
+| Boundary tolerance | 0.0005 | Project to the nearest triangle when this close in mesh units. Smaller values usually require more sphere jumps. |
+| Seed | 1 | Repeat a run or change the seed to sample different paths. |
+
+On Spot at 80 × 80 with 61 frames and seed 1, WoP used 393 probes for 2,314 points. Reusing 26,008 intermediate exits reduced final RMSE from 0.01031 to 0.00773. WoS reached 0.00779. Both used the default walk count. In this run on Apple Silicon, WoP took about 1.9 seconds and WoS took 0.9 seconds. WoP launched fewer paths, but sampling the travel time to each shared exit added work. Results depend on the mesh, settings and seed.
+
+MiniFB plays the computed frames and holds the final one. The window title shows the simulation time and current RMSE. The temperature and error scales stay fixed throughout playback.
+
+| Key | Action |
+| --- | --- |
+| **Space** | Pause or resume. At the end, start again. |
+| **Left / Right** | Pause and step one frame backward or forward. |
+| **R** | Replay from time zero. |
+| **1 / 2 / 3** | Show only the estimate, exact solution or absolute error. |
+| **0** | Return to the comparison. |
+| **Esc** | Close the window and return to the terminal. |
+
+Interactive saving defaults to **No**. Choose **Y** to save the **final** heat frame as a BMP and a CSV with a `time` column. WoP also saves `starts_only`. For unattended runs, use `--case heat --method wop` or `--case heat --method wos`. Both accept `--walks`, `--epsilon`, `--seed`, `--threads`, `--diffusivity`, `--duration`, `--frames`, `--size` and `--slice`.
+
+## Solve a field interactively
+
+Start `PDESolver` with no arguments. Each prompt explains the choice and shows the current default in brackets. **Enter** accepts that value, **Q** quits, and invalid entries get another try. Heat and steady problems remember their method and sampling settings separately.
+
+| Problem | Equation or behavior | Extra setting |
+| --- | --- | --- |
+| 1 · Harmonic | Laplace equation with prescribed boundary values. | None |
+| 2 · Poisson | Uniform source of 3. | None |
+| 3 · Constant | Check that the harmonic solution stays at 1. | None |
+| 4 · Screened Poisson | Absorption pulls the field toward 0.2 away from the boundary. | Positive absorption strength, default **4**. Larger values shorten the reach of boundary data. |
+| 5 · Advection–diffusion | Steady transport along Z with diffusion in all directions. | Signed Péclet number, default **2**. Try **−2** to reverse the flow. Strong drift can increase noise. |
+| 6 · Anisotropic diffusion | Diffusivity along Y differs from X and Z. | Positive Y/X ratio, default **4**. Use **1** for equal diffusivity. |
+| 7 · Heat | Time-dependent diffusion in a 3D volume. | See [heat playback](#heat-playback). |
+
+Each example supplies boundary values from a known solution so you can measure the numerical error. Changing a coefficient also changes the example's boundary data. Examples 4–7 use the longest half-extent of the mesh to define normalized coordinates. See the [equations and reference functions](docs/Method.md#additional-equations).
+
+| Prompt | First run | How to choose |
+| --- | --- | --- |
+| Mesh | 1 · Spot | Choose `1` for [Spot](scenes/mesh/spot_smooth.obj), `2` for the cube or paste a closed OBJ file path. Paths may contain spaces. |
+| Problem | 1 · Harmonic | Choose a number above. Problems 4–6 ask for an extra coefficient. Heat has its own settings. |
+| Method | 1 · WoP for steady, 2 · WoS for heat | `1` shares samples across points with Walk on Probes. `2` starts independent walks at each point with Walk on Spheres. |
+| Image size, steady cases | 128 | Width and height in pixels, from 2 to 2048. Larger images take longer. |
+| Slice X | Mesh midpoint | Choose an X coordinate inside the displayed bounds or type `M` for the midpoint. The image is a YZ slice. Walks move in 3D. |
+| Walks | 32 steady, 128 heat | Paths per probe for WoP or per interior point for WoS. Increasing this usually reduces noise. |
+| Boundary tolerance | 0.0005 | Stop within this positive distance of the surface in mesh units. Smaller values typically require more steps. |
+| Seed | 1 | Use the same nonnegative integer to reproduce a run or change it to sample new paths. |
+| CPU threads | All available | Choose a count in the displayed range. Use `1` to run on one thread. The setting applies to steady and heat solves. |
+| Save BMP and CSV | No | **Enter** skips all file output. **Y** asks for an output prefix. This choice resets to No for each solve. |
+| Output prefix, if saving | `field` | For example, `results/spot` produces `results/spot.bmp` and `results/spot.csv` under the working directory shown at startup. |
+
+If either output exists, press **Enter** to keep it. The next prompt suggests an unused prefix such as `field_1`. Press **Enter** again to accept it, or type a name of your own. To replace existing files, answer **Y** at the overwrite prompt.
+
+After closing the preview, press **Y** to reuse your numerical settings or **Enter** to finish. Changing meshes resets the slice to the new midpoint.
+
+Command-line runs skip the window and save by default. Use `--save no` for statistics only. The additional steady case names are `screened`, `advection` and `anisotropic`, with options `--absorption`, `--drift` and `--diffusion` respectively. See `PDESolver --help` for all options. Redirecting input into the guided setup also skips the window and keeps the interactive save prompt.
+
+### CPU threads
+
+Both WoS and WoP use the renderer’s [worker loop](source/PDEThreads.h) for all seven problems. Each CPU thread claims the next query or path from a shared counter. Press **Enter** at the CPU threads prompt to accept the displayed count. For scripts, `--threads 1` runs serially and omitting the flag uses all available hardware threads.
+
+With the same build, inputs and seed, changing the thread count gives the same field. Steady walks now assign a random stream to each query or probe launch, so their samples differ from earlier versions. [How the workers share paths](docs/Method.md#cpu-threads)
+
+### Read the results
+
+![Screened Poisson in the MiniFB comparison window](docs/solver-preview.png)
+
+From left to right, MiniFB shows the **estimate**, **exact solution** and **absolute error**. The first two share a blue–teal–yellow scale. The error scale runs from dark blue at zero through red to gold at the largest absolute error in the comparison. Black marks points outside the mesh. Press **1**, **2** or **3** for one field and **0** for all three.
+
+The title shows the method and **root mean square error (RMSE)**. The terminal also reports the final mean and maximum absolute errors. Only interior samples count toward these statistics. WoP displays the estimate with reused exits.
+
+The optional color BMP uses the estimate range for steady cases and the playback range for heat. The CSV columns `exact`, `estimate` and `error` give the reference, final value and signed difference at each point. For WoP, `starts_only` uses only the launch sample from each path.
+
+### Effect of reusing exits
+
+![Exact field on Spot and absolute error from the same paths with and without intermediate exits](docs/spot-comparison.png)
+
+This figure shows the **exact field**, **absolute error from launches alone** and **absolute error with reuse**. The two error images share a scale from 0 to 0.03453.
+
+The default harmonic solve on Spot uses 5,928 queries, 644 probes and 20,608 paths. At seed 1, reusing 27,497 intermediate exits reduced RMSE from 0.011537 to 0.005204. Reused exits are correlated with the paths that produced them.
+
+These are the mean errors across [16 paired seeds per problem](docs/spot-errors.csv) on Apple Silicon, using float mesh vertices and double-precision walks.
+
+| Problem | Starts only | With reuse |
+| --- | ---: | ---: |
+| Harmonic | 0.01015 | 0.00558 |
+| Poisson | 0.01125 | 0.00647 |
+
+Both estimates use WoP. To compare WoP and WoS, match total path count or elapsed time because the walk count has a different meaning for each method.
+
+## One geometry framework for rays and PDEs
+
+Link the `Walks` CMake target to use both the solver and the original `Geometry` library. A `Scene` owns each transformed `SceneObject`, and the object owns its primitives. Ray queries support triangles, spheres and disks. PDEs use a closed triangle mesh. The [scene test](tests/TestScene.cpp) compares direct, octree and BVH ray hits with a surface projection, then solves both steady and time-dependent problems on those same triangles.
+
+```cpp
+#include "Scene.h"
+#include "PDESolver.h"
+
+int main()
+{
+    Scene scene;
+    auto* cube = scene.CreateSceneObject(Vector3f(0), Vector3f(0), 1.0f);
+    cube->CreatePrimitivesFromMesh("scenes/mesh/cube.obj", true);
+    scene.BuildBVH();
+    Intersection hit{};
+    scene.Intersect({Vector3f(0), Vector3f(1, 0, 0)}, hit);
+
+    const PDESolver solver(*cube);
+    PDESolver::Problem linear{[](const Vector3d& p) { return p.z; }};
+    const auto field = solver.Solve(linear, {{0, 0, 0}}, {});
+
+    // Prescribe temperature 1 initially and 0 on the mesh boundary.
+    PDESolver::HeatProblem heat{
+        [](const Vector3d&) { return 1.0; },
+        [](const Vector3d&, double) { return 0.0; }
+    };
+    PDESolver::HeatOptions options;
+    options.sampling.method = PDESolver::WALK_ON_PROBES;
+    options.sampling.walks = 128;
+    const auto slice = solver.MakeSlice(80, 0.0);
+    const auto sequence = solver.SolveHeat(heat, slice.points, options);
+    std::cout << field.values.front() << " " << sequence.frames.size() << '\n';
+}
+```
+
+Keep the scene alive while the solver uses its triangles. Pass `true` when loading a PDE mesh to check that two faces share each edge. The loader does not detect self-intersections.
+
+`SolveHeat` accepts a slice or arbitrary interior points. In the C++ API `HeatOptions::diffusivity` is in world length squared per time unit. Set the walk count, seed and tolerance through `HeatOptions::sampling`. Both C++ entry points default to one worker. For thread-safe boundary and initial functions, use `solver.Solve(problem, points, options, workers)` for steady problems or set `HeatOptions::workers` for heat.
+
+`PDESolver::Problem` accepts a positive diagonal `diffusion` vector, nonnegative `absorption`, a `drift` vector and a scalar `source` in world coordinates. These coefficients are constant. Nonzero drift requires a zero source. All cases use Dirichlet boundary values.
+
+## Where the extension lives
+
+| Source | Role |
+| --- | --- |
+| [SceneObject.cpp](source/SceneObject.cpp), [Triangle.cpp](source/Triangle.cpp) | Load and transform triangles, check boundary faces, project points and count crossings. |
+| [BVH.cpp](source/BVH.cpp) | Use one hierarchy for `RayIntersect`, `Contains` and `ClosestPoint`. |
+| [PDEProbes.h](source/PDEProbes.h) | Place probes and find nearby probes for both steady and heat walks. |
+| [PDESolver.cpp](source/PDESolver.cpp) | Classify queries, trace steady walks, accumulate moments and reconstruct the field. |
+| [PDEThreads.h](source/PDEThreads.h) | Distribute queries or paths across CPU threads with one atomic counter and join the workers. |
+| [HeatSolver.cpp](source/HeatSolver.cpp), [HeatWalk.h](source/HeatWalk.h) | Sample exit times and initial positions and trace WoS paths across frames. |
+| [HeatProbes.cpp](source/HeatProbes.cpp) | Connect points to shared exits, track travel times and reuse the remaining paths. |
+| [PDESampler.h](source/PDESampler.h) | Sample centered and off-center sphere exits reproducibly. |
+| [PDEKernel.h](source/PDEKernel.h) | Compute screened exit weights and the radial factors for probe reconstruction. |
+| [PDEImage.cpp](source/PDEImage.cpp), [PDEPreview.cpp](source/PDEPreview.cpp) | Measure error, write optional exports and draw the comparison in MiniFB. |
+| [TestSolver.cpp](tests/TestSolver.cpp), [TestHeat.cpp](tests/TestHeat.cpp), [TestScene.cpp](tests/TestScene.cpp) | Check geometry, analytic solutions, random sampling and reuse of a transformed scene object. |
+
+The [method guide](docs/Method.md) gives the equations, estimators and sources of bias. The steady WoP solver uses a degree-two expansion inspired by [Huang, Zhu, Fang and Liu](https://t7imal.github.io/projects/2026wop/). The [heat extension](docs/Method.md#walk-on-probes-for-heat) keeps individual time-stamped jumps.
+
+The original renderer credits the [FortuneRenderer course implementation](https://github.com/woyaofacai/FortuneRenderer). Bundled dependencies include [GLM](glm/copying.txt), [MiniFB](minifb/LICENSE), and [tinyobjloader](source/tiny_obj_loader.h).

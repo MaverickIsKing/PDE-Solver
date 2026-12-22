@@ -3,13 +3,15 @@
 /results/
 .vs/
 CMakeUserPresets.json
+# Keep the Wavefront domains and test fixtures alongside the solver.
 *.o
 *.obj
+!/scenes/mesh/**/*.obj
+!/tests/**/*.obj
 
-# Local brush exports and measurements.
+# Local PDE runs write one CSV and one BMP per chosen output prefix.
 /*.csv
 /*.bmp
-/*.ply
 .DS_Store
 Thumbs.db
 *.user

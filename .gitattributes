@@ -1,11 +1,12 @@
 *.cpp text eol=lf
 *.h text eol=lf
+*.obj text eol=lf
 *.csv text eol=lf
 *.bmp binary
 *.png binary
-*.zip binary
+*.gif binary
 
 # Keep the language breakdown focused on the solver and its tests.
 glm/** linguist-vendored
 minifb/** linguist-vendored
-source/display/FontData.inc linguist-generated
+source/tiny_obj_loader.h linguist-vendored
