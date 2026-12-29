@@ -39,16 +39,18 @@ void PDEImage::Show(const std::string& title, const std::vector<PDEImage>& frame
 		return;
 	const int last = static_cast<int>(frames.size()) - 1;
 	const double duration = last ? frames.back().mTime : 0.0;
-	auto* window = mfb_open_ex(title.c_str(), 960, 320, MFB_WF_RESIZABLE);
+	const bool compare = !frames.front().mExact.empty();
+	auto* window = mfb_open_ex(title.c_str(), compare ? 960 : 480, compare ? 320 : 480, MFB_WF_RESIZABLE);
 	if (!window)
 	{
 		std::cerr << "Could not open the MiniFB preview.\n";
 		return;
 	}
-	std::cout << "MiniFB: 1 estimate, 2 exact, 3 absolute error, 0 compare, Esc close." << std::endl;
+	std::cout << (compare ? "MiniFB: 1 estimate, 2 exact, 3 absolute error, 0 compare, Esc close."
+	                      : "MiniFB: estimate only, Esc close.") << std::endl;
 	if (last)
 		std::cout << "Space pauses or resumes. Left and Right step. R replays from time zero." << std::endl;
-	View view = COMPARISON;
+	View view = compare ? COMPARISON : ESTIMATE;
 	std::vector<uint32_t> frame;
 	std::array<uint8_t, MFB_KB_KEY_LAST + 1> previous{};
 	unsigned lastWidth = 0, lastHeight = 0;
@@ -66,7 +68,7 @@ void PDEImage::Show(const std::string& title, const std::vector<PDEImage>& frame
 		const auto oldView = view;
 		const int oldIndex = index;
 		const bool wasPlaying = playing;
-		for (int i = 0; i <= 3; ++i)
+		for (int i = 0; compare && i <= 3; ++i)
 			if (pressed(MFB_KB_KEY_0 + i))
 				view = static_cast<View>(i);
 		if (last)
@@ -103,7 +105,9 @@ void PDEImage::Show(const std::string& title, const std::vector<PDEImage>& frame
 		{
 			const char* views[] = {"Estimate | Exact | Absolute error", "Estimate", "Exact", "Absolute error"};
 			std::ostringstream status;
-			status << title << "  RMSE " << image.mRMSE;
+			status << title;
+			if (compare)
+				status << "  RMSE " << image.mRMSE;
 			if (last)
 			{
 				status << "  t " << image.mTime << "/" << duration;

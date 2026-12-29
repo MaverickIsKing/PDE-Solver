@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_PDE_PREVIEW "Display PDE results and heat playback in MiniFB" ON)
+option(BUILD_PDE_BENCHMARKS "Build the transient heat benchmark" OFF)
 if(MSVC)
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -22,10 +23,16 @@ target_include_directories(Geometry PUBLIC source glm)
 find_package(Threads REQUIRED)
 add_library(Walks
     source/PDESolver.cpp source/PDESolver.h source/PDEProbes.h source/PDESampler.h source/PDEKernel.h
-    source/PDEThreads.h source/HeatSolver.cpp source/HeatWalk.h source/HeatProbes.cpp)
+    source/PDEThreads.h source/HeatSolver.cpp source/HeatWalk.h source/HeatProbes.cpp
+    source/HeatProbe.h source/HeatBall.cpp source/HeatBall.h
+    source/HeatPaths.cpp source/HeatPaths.h source/SpaceTimeHeat.cpp source/SpaceTimeHeat.h)
 target_link_libraries(Walks PUBLIC Geometry Threads::Threads)
-add_executable(PDESolver source/PDEMain.cpp source/PDEImage.cpp source/PDEImage.h)
-target_link_libraries(PDESolver PRIVATE Walks)
+add_library(HeatExamples source/HeatPulse.cpp source/HeatPulse.h)
+target_link_libraries(HeatExamples PUBLIC Walks)
+add_executable(PDESolver
+    source/PDEMain.cpp source/PDEConsole.h source/PDEOptions.cpp source/PDEPrompts.cpp
+    source/PDEImage.cpp source/PDEImage.h source/HeatDemo.cpp source/HeatDemo.h)
+target_link_libraries(PDESolver PRIVATE HeatExamples)
 
 # Both built-in choices should work from a terminal or the IDE's working directory.
 add_custom_command(TARGET PDESolver POST_BUILD
@@ -47,6 +54,12 @@ endif()
 
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT PDESolver)
 
+if(BUILD_PDE_BENCHMARKS)
+    add_executable(HeatBenchmark benchmarks/HeatBenchmark.cpp benchmarks/ClockVariance.cpp benchmarks/ClockVariance.h)
+    target_link_libraries(HeatBenchmark PRIVATE HeatExamples)
+    target_compile_definitions(HeatBenchmark PRIVATE PDE_MESH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(SolverTests tests/TestSolver.cpp)
@@ -55,6 +68,21 @@ if(BUILD_TESTING)
     add_executable(HeatTests tests/TestHeat.cpp)
     target_link_libraries(HeatTests PRIVATE Walks)
     add_test(NAME heat_math COMMAND HeatTests "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh/cube.obj")
+    add_executable(HeatBallTests tests/TestHeatBall.cpp)
+    target_link_libraries(HeatBallTests PRIVATE Walks)
+    add_test(NAME heat_ball COMMAND HeatBallTests)
+    add_executable(SpaceTimeHeatTests tests/TestSpaceTimeHeat.cpp)
+    target_link_libraries(SpaceTimeHeatTests PRIVATE HeatExamples)
+    add_test(NAME space_time_heat COMMAND SpaceTimeHeatTests "${CMAKE_CURRENT_SOURCE_DIR}/scenes/mesh/cube.obj")
+    add_test(NAME invalid_pulse_window COMMAND PDESolver --case pulse --on 0.06 --off 0.04 --save no)
+    add_test(NAME invalid_pulse_profile COMMAND PDESolver --case pulse --profile unknown --save no)
+    add_test(NAME invalid_pulse_method COMMAND PDESolver --case heat --method stwop --save no)
+    add_test(NAME invalid_pulse_option COMMAND PDESolver --case heat --off 0 --save no)
+    set_tests_properties(invalid_pulse_window invalid_pulse_profile invalid_pulse_method invalid_pulse_option
+                         PROPERTIES WILL_FAIL TRUE)
+    if(BUILD_PDE_BENCHMARKS)
+        add_test(NAME heat_clock_audit COMMAND HeatBenchmark cube pulse 12 8 9 2 2)
+    endif()
     add_test(NAME heat_spot COMMAND PDESolver --case heat --size 48 --frames 11 --save no)
     add_test(NAME heat_probes COMMAND PDESolver --method wop --case heat --size 32 --walks 16 --frames 11 --save no)
     set_tests_properties(heat_probes PROPERTIES PASS_REGULAR_EXPRESSION "[1-9][0-9]* reused exits")

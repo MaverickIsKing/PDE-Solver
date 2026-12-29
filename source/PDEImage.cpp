@@ -45,11 +45,15 @@ PDEImage::PDEImage(const PDESlice& slice, const PDESolver::Result& result,
 	    result.values.size() != slice.points.size())
 		throw std::invalid_argument("Missing field samples");
 
-	mExact.reserve(slice.points.size());
+	if (reference)
+		mExact.reserve(slice.points.size());
 	for (size_t i = 0; i < slice.points.size(); ++i)
 	{
-		// These examples have analytic solutions. Evaluate the reference
-		// only after the solve, once per point, for every output format.
+		if (!std::isfinite(result.values[i]))
+			throw std::runtime_error("Non-finite estimate");
+		if (!reference)
+			continue;
+		// Evaluate the reference only after the solve, once per point.
 		const double ref = reference(slice.points[i]);
 		const double error = result.values[i] - ref;
 		if (!std::isfinite(error))
@@ -64,16 +68,19 @@ PDEImage::PDEImage(const PDESlice& slice, const PDESolver::Result& result,
 			mStartsRMSE += e * e;
 		}
 	}
+	const auto estimate = std::minmax_element(result.values.begin(), result.values.end());
+	mEstimateRange = {*estimate.first, *estimate.second};
+	mSharedRange = mEstimateRange;
+	mErrorScale = mMaxError;
+	if (!reference)
+		return;
 	const double count = static_cast<double>(mExact.size());
 	mRMSE = std::sqrt(mRMSE / count);
 	mStartsRMSE = std::sqrt(mStartsRMSE / count);
 	mMeanError /= count;
 
-	const auto estimate = std::minmax_element(result.values.begin(), result.values.end());
 	const auto exact = std::minmax_element(mExact.begin(), mExact.end());
-	mEstimateRange = {*estimate.first, *estimate.second};
 	mSharedRange = {std::min(*estimate.first, *exact.first), std::max(*estimate.second, *exact.second)};
-	mErrorScale = mMaxError;
 }
 
 // Keep colors comparable as the hot spot cools. Per-frame rescaling would
@@ -99,11 +106,14 @@ void PDEImage::PrintStats() const
 {
 	if (mTime >= 0)
 		std::cout << "Final time " << mTime << '\n';
-	if (!mResult.startsOnly.empty())
-		std::cout << "Starts-only RMSE " << mStartsRMSE << '\n';
-	std::cout << "RMSE " << mRMSE << " | mean absolute error " << mMeanError
-	          << " | max absolute error " << mMaxError << '\n'
-	          << "Field range [" << mEstimateRange.low << ", " << mEstimateRange.high << "]\n";
+	if (!mExact.empty())
+	{
+		if (!mResult.startsOnly.empty())
+			std::cout << "Starts-only RMSE " << mStartsRMSE << '\n';
+		std::cout << "RMSE " << mRMSE << " | mean absolute error " << mMeanError
+		          << " | max absolute error " << mMaxError << '\n';
+	}
+	std::cout << "Field range [" << mEstimateRange.low << ", " << mEstimateRange.high << "]\n";
 }
 
 // The field and error use distinct palettes. Zero error is always dark,
@@ -128,7 +138,7 @@ std::vector<uint32_t> PDEImage::RenderField(View view) const
 	const Range range = error ? Range{0, mErrorScale} :
 	                    (view == BITMAP_IMAGE && mTime < 0 ? mEstimateRange : mSharedRange);
 	std::vector<uint32_t> frame(mSlice.size * mSlice.size, 0xff000000u);
-	for (size_t i = 0; i < mExact.size(); ++i)
+	for (size_t i = 0; i < mResult.values.size(); ++i)
 	{
 		double value = mResult.values[i];
 		if (view == EXACT)
@@ -142,6 +152,17 @@ std::vector<uint32_t> PDEImage::RenderField(View view) const
 	return frame;
 }
 
+void PDEImage::SetSensitivities(std::vector<double> rate, std::vector<double> diffusivity)
+{
+	if (rate.size() != mResult.values.size() || diffusivity.size() != rate.size())
+		throw std::invalid_argument("Incomplete heat sensitivities.");
+	for (size_t i = 0; i < rate.size(); ++i)
+		if (!std::isfinite(rate[i]) || !std::isfinite(diffusivity[i]))
+			throw std::overflow_error("Non-finite heat sensitivity.");
+	mRate = std::move(rate);
+	mDiffusivityDerivative = std::move(diffusivity);
+}
+
 void PDEImage::Save(const fs::path& prefix) const
 {
 	if (!prefix.parent_path().empty())
@@ -149,16 +170,23 @@ void PDEImage::Save(const fs::path& prefix) const
 	const auto csv = prefix.string() + ".csv", bmp = prefix.string() + ".bmp";
 	const bool paired = !mResult.startsOnly.empty();
 	std::ofstream out(csv);
-	out << "col,row,x,y,z,exact,estimate,error" << (paired ? ",starts_only" : "")
+	out << "col,row,x,y,z," << (mExact.empty() ? "estimate" : "exact,estimate,error") << (paired ? ",starts_only" : "")
+	    << (mRate.empty() ? "" : ",du_dt,du_dkappa")
 	    << (mTime >= 0 ? ",time" : "") << '\n' << std::setprecision(17);
-	for (size_t i = 0; i < mExact.size(); ++i)
+	for (size_t i = 0; i < mResult.values.size(); ++i)
 	{
 		const auto& p = mSlice.points[i];
 		const double estimate = mResult.values[i];
 		out << mSlice.pixels[i] % mSlice.size << ',' << mSlice.pixels[i] / mSlice.size << ','
-		    << p.x << ',' << p.y << ',' << p.z << ',' << mExact[i] << ',' << estimate << ',' << estimate - mExact[i];
+		    << p.x << ',' << p.y << ',' << p.z << ',';
+		if (mExact.empty())
+			out << estimate;
+		else
+			out << mExact[i] << ',' << estimate << ',' << estimate - mExact[i];
 		if (paired)
 			out << ',' << mResult.startsOnly[i];
+		if (!mRate.empty())
+			out << ',' << mRate[i] << ',' << mDiffusivityDerivative[i];
 		if (mTime >= 0)
 			out << ',' << mTime;
 		out << '\n';

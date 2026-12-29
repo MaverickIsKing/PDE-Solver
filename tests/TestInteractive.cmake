@@ -136,3 +136,49 @@ execute_process(COMMAND "${SOLVER}" --mesh cube --size 8 --save no --out skipped
 if(NOT status STREQUAL "0" OR NOT output MATCHES "RMSE " OR EXISTS "${work}/skipped")
     message(FATAL_ERROR "Disabled export should not create even the output folder")
 endif()
+
+# The pulse menu has its own method default and an in-session cache.
+# Retry invalid choices, edit the profile and the clock, and check that
+# replay exports exactly the same final samples as a new scripted solve.
+file(REMOVE "${work}/replay.csv" "${work}/replay.bmp")
+string(CONCAT pulse
+    "2\n8\n4\n\n"                       # Cube, boundary heating, retry then default ST-WoP
+    "0.4\n0.5\n11\n3\n1\n-1\n0.1\n0.05\n0.3\n"
+    "16\n\n8\n\n17\n1\n\n"             # No initial export
+    "y\n0.5\n0.4\n9\n2\n0.02\n0.14\n"  # Replay a ramp pulse with new timing
+    "y\nreplay\n\n\n")
+run_session("${pulse}")
+string(REGEX MATCHALL "Cache built in" builds "${transcript}")
+list(LENGTH builds build_count)
+if(NOT build_count EQUAL 1 OR NOT transcript MATCHES "Method \\[3 ST-WoP\\]"
+   OR NOT transcript MATCHES "Space-time Walk on Probes" OR NOT transcript MATCHES "Heating starts"
+   OR NOT transcript MATCHES "The stop time must be later" OR NOT transcript MATCHES "Replaying cached exits"
+   OR NOT transcript MATCHES "CPU 3D heat ST-WoP .*9 frames" OR NOT transcript MATCHES "Starts-only RMSE"
+   OR NOT EXISTS "${work}/replay.bmp")
+    message(FATAL_ERROR "Guided ST-WoP replay failed\n${transcript}")
+endif()
+execute_process(COMMAND "${SOLVER}" --method stwop --off 0.14 --on 0.02 --profile ramp --case pulse
+    --diffusivity 0.5 --duration 0.4 --frames 9 --size 16 --mesh cube --seed 17 --walks 8 --out scripted
+    WORKING_DIRECTORY "${work}" RESULT_VARIABLE status)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "${work}/replay.csv" "${work}/scripted.csv" RESULT_VARIABLE different)
+if(NOT status STREQUAL "0" OR different)
+    message(FATAL_ERROR "Replayed and scripted pulse estimates differ\n${transcript}")
+endif()
+file(STRINGS "${work}/replay.csv" columns LIMIT_COUNT 1)
+if(NOT columns MATCHES "exact,estimate,error,starts_only,du_dt,du_dkappa,time$")
+    message(FATAL_ERROR "Missing time or normalized diffusivity sensitivities")
+endif()
+
+# The two baseline methods remain usable on this problem. Spot has no
+# analytic pulse solution, so do not advertise or export an error.
+foreach(method wos wop stwop)
+    execute_process(COMMAND "${SOLVER}" --case pulse --mesh spot --method "${method}" --off 0 --walks 4
+        --size 12 --frames 7 --out spot-pulse WORKING_DIRECTORY "${work}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE output)
+    file(STRINGS "${work}/spot-pulse.csv" columns LIMIT_COUNT 1)
+    if(NOT status STREQUAL "0" OR NOT output MATCHES "Estimate only" OR output MATCHES "RMSE"
+       OR columns MATCHES "exact|error" OR NOT columns MATCHES "estimate.*time$")
+        message(FATAL_ERROR "Incorrect estimate-only export for ${method}\n${output}")
+    endif()
+endforeach()

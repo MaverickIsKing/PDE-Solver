@@ -184,6 +184,10 @@ For a query at $s$, the contribution from exit $n$ has weight $P_s(n)$ for a uni
 
 [Heat tests](../tests/TestHeat.cpp) check the exit-time distribution, conditional radii and directions, diffusion along X, time-dependent boundaries, constant temperatures, worker-count reproducibility and convergence on a Gaussian for both methods.
 
+### Boundary heating with space-time Walk on Probes
+
+Problem 8 uses a uniform initial temperature and piecewise constant boundary data. Integrating the conditional time to a shared exit replaces a fresh query-to-exit walk. The remaining delay and boundary point can answer new schedules without another mesh traversal. See [the derivation, API and numerical comparisons](SpaceTimeHeat.md).
+
 ## How the mesh bounds a walk
 
 The [boundary hierarchy](../source/BVH.cpp) answers two different questions. First, `Contains` counts crossings along a ray to decide which side of the boundary contains a query. An odd count places the point inside. At shared triangle edges the crossing rule counts a single intersection.

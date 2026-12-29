@@ -60,8 +60,16 @@ public:
 
 	struct HeatProblem
 	{
+		// This callable lets either baseline skip interior sampling when
+		// a surviving walk has a known, spatially uniform payoff.
+		struct Uniform
+		{
+			double value;
+			double operator()(const Vector3d&) const { return value; }
+		};
 		std::function<double(const Vector3d&)> initial;
 		std::function<double(const Vector3d&, double)> boundary;
+		const Uniform* ConstantInitial() const { return initial.target<Uniform>(); }
 	};
 
 	struct HeatOptions

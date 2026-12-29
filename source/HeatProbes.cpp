@@ -1,4 +1,5 @@
 #include "HeatWalk.h"
+#include "HeatProbe.h"
 #include "PDEThreads.h"
 #include "PDESampler.h"
 #include <limits>
@@ -32,20 +33,9 @@ namespace
 using Options = PDESolver::HeatOptions;
 using Problem = PDESolver::HeatProblem;
 
-struct Probe
-{
-	Vector3d center;
-	double radius;
-	Vector3d GetLocalPosition(const Vector3d& p) const { return (p - center) / radius; }
-	Vector3d World(const Vector3d& a) const { return center + radius * a; }
-};
-using Grid = PDEProbes::Grid<Probe>;
-
-double PoissonDensity(const Vector3d& a, const Vector3d& n)
-{
-	const double d = glm::length(n - a);
-	return (1 - glm::dot(a, a)) / (d * d * d);
-}
+using HeatWalk::Grid;
+using HeatWalk::Probe;
+using HeatWalk::PoissonDensity;
 
 // A regular step stores world coordinates and a uniform direction. A
 // conditioned step stores unit-probe coordinates and its target exit n.
@@ -178,8 +168,12 @@ struct Accumulator
 // Join a query's local walk to a shared suffix. Read each frame at its
 // own remaining time, including when the clock expires inside the probe.
 void Evaluate(const Sample& sample, const std::vector<Step>& local, const Problem& problem,
-              const std::vector<double>& times, const PDESampler& interior, std::vector<double>& values)
+              const std::vector<double>& times, uint64_t seed, std::vector<double>& values)
 {
+	const auto* constant = problem.ConstantInitial();
+	std::optional<PDESampler> interior;
+	if (!constant)
+		interior.emplace(seed);
 	size_t frame = 1;
 	double elapsed = 0;
 	auto consume = [&](const std::vector<Step>& steps, size_t first) {
@@ -189,7 +183,7 @@ void Evaluate(const Sample& sample, const std::vector<Step>& local, const Proble
 			const double end = elapsed + step.duration;
 			while (frame < times.size() && times[frame] < end)
 			{
-				values[frame] = step.Initial(problem, times[frame] - elapsed, interior);
+				values[frame] = constant ? constant->value : step.Initial(problem, times[frame] - elapsed, *interior);
 				++frame;
 			}
 			elapsed = end;
@@ -256,7 +250,7 @@ void HeatWalk::SolveProbes(const BVH& mesh, const Problem& problem, const Option
 				local.clear();
 				Connect(probe, a, exit.n, options, rng, local, options.duration);
 				sum.steps += local.size();
-				Evaluate(sample, local, problem, times, PDESampler(rng.NextSeed()), values);
+				Evaluate(sample, local, problem, times, rng.NextSeed(), values);
 				// Divide out the incoming walk's exit density, then apply
 				// the query's. Normalize both estimates after the last batch.
 				const double weight = PoissonDensity(a, exit.n) * exit.invPdf;

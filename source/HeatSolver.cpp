@@ -1,6 +1,7 @@
 #include "HeatWalk.h"
 #include "PDEThreads.h"
 #include "PDESampler.h"
+#include <optional>
 #include <stdexcept>
 
 namespace
@@ -97,7 +98,11 @@ uint64_t TraceHeatWalk(Vector3d p, double radius, const BVH& mesh, const PDESolv
                        const PDESolver::HeatOptions& options, PDESampler& rng,
                        const std::vector<double>& times, std::vector<double>& totals)
 {
-	const PDESampler interior(rng.NextSeed());
+	const auto* constant = problem.ConstantInitial();
+	const uint64_t seed = rng.NextSeed();
+	std::optional<PDESampler> interior;
+	if (!constant)
+		interior.emplace(seed);
 	double elapsed = 0;
 	size_t frame = 1;
 	for (int step = 1; step <= 10000; ++step)
@@ -107,10 +112,15 @@ uint64_t TraceHeatWalk(Vector3d p, double radius, const BVH& mesh, const PDESolv
 		const double exit = elapsed + scale * rng.SampleHeatExitTime();
 		while (frame < times.size() && times[frame] < exit)
 		{
+			if (constant)
+			{
+				totals[frame++] += constant->value;
+				continue;
+			}
 			// Replaying the same random variates couples neighboring frames
 			// without letting frame count change the spatial path. Both
 			// opposite directions are uniform, so average the pair to cut noise.
-			auto sampler = interior;
+			auto sampler = *interior;
 			const double r = sampler.SampleHeatRadius((times[frame] - elapsed) / scale);
 			const Vector3d offset = radius * r * direction;
 			totals[frame] += 0.5 * (problem.initial(p + offset) + problem.initial(p - offset));

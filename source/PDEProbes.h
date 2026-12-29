@@ -6,6 +6,8 @@
 // supplies the per-probe data needed by its own reconstruction.
 namespace PDEProbes
 {
+inline constexpr double MAX_OFFSET = 0.60; // Used by placement and the heat kernel table.
+
 struct Query
 {
 	size_t id;
@@ -40,7 +42,12 @@ public:
 			high = glm::max(high, p);
 		}
 		for (int k = 0; k < 3; ++k)
-			mScale[k] = high[k] > mLow[k] ? GRID_SIZE / (high[k] - mLow[k]) : 0;
+		{
+			// Nearly coincident queries can make the reciprocal overflow.
+			// A single bin is safe because containment still uses full xyz.
+			const double extent = high[k] - mLow[k];
+			mScale[k] = extent > GRID_SIZE / DBL_MAX ? GRID_SIZE / extent : 0;
+		}
 
 		// Largest inscribed probes first. The inset avoids tangency to the mesh.
 		std::stable_sort(interior.begin(), interior.end(),
@@ -59,7 +66,7 @@ public:
 	size_t FindProbe(const Vector3d& p) const
 	{
 		size_t id = mProbes.size();
-		double best = 0.60 * 0.60; // Only the inner 60% can start a jump.
+		double best = MAX_OFFSET * MAX_OFFSET;
 		for (size_t i : GetCandidates(p))
 		{
 			const Vector3d a = mProbes[i].GetLocalPosition(p);

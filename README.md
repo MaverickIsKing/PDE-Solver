@@ -4,6 +4,8 @@
 
 **Try the heat equation.** Press Enter for Spot, choose **7** at the problem prompt, then choose **1** for Walk on Probes or **2** for Walk on Spheres. Press Enter for the remaining settings.
 
+**Try [space-time Walk on Probes](#boundary-heating-and-replay).** Choose **2** for the cube, **8** for boundary heating and **3** for ST-WoP. After playback press **Esc**, then **Y** to edit the heater and replay the same paths.
+
 ![Walk on Probes heat diffusion on Spot with the estimate, exact solution and absolute error](docs/heat-probes.gif)
 
 ## Build and run
@@ -81,6 +83,26 @@ MiniFB plays the computed frames and holds the final one. The window title shows
 
 Interactive saving defaults to **No**. Choose **Y** to save the **final** heat frame as a BMP and a CSV with a `time` column. WoP also saves `starts_only`. For unattended runs, use `--case heat --method wop` or `--case heat --method wos`. Both accept `--walks`, `--epsilon`, `--seed`, `--threads`, `--diffusivity`, `--duration`, `--frames`, `--size` and `--slice`.
 
+## Boundary heating and replay
+
+Problem **8** starts the object at zero temperature. Heat enters through the surface, then the interior cools when the surface heater switches off. **3 · Space-time Walk on Probes (ST-WoP)** integrates the time to leave a probe and stores the remaining delay and boundary point. It is the default for this problem. Choose **1** for sampled WoP or **2** for WoS to compare the same heating schedule.
+
+| Prompt | Default | How to choose |
+| --- | --- | --- |
+| Surface profile | 1 · Uniform | Set the entire surface to 1, or choose **2** for a ramp that heats the positive Z side more strongly. |
+| Heating starts | 0 | Use zero to start immediately or a positive time for a delayed pulse. |
+| Heating stops | 0.1 | Enter a time after the start, or **0** to leave the heater on. Use an end time beyond shutoff to see cooling. |
+| Edit and replay | No | After ST-WoP playback, press **Y** to change diffusivity, end time, frames, profile or switching times. Geometry, tolerance, launch count and seed stay fixed. |
+
+For a warm-up and cooldown, try the ramp on the cube. For a sustained step, try Spot.
+
+```sh
+./build/PDESolver --mesh cube --case pulse --method stwop --profile ramp --on 0.02 --off 0.14 --duration 0.4 --diffusivity 0.5 --out results/pulse
+./build/PDESolver --mesh spot --case pulse --off 0 --save no
+```
+
+The bundled cube has an analytic reference for both profiles. On Spot and other meshes, the preview shows the estimate alone and the CSV omits the exact and error columns. Saved ST-WoP CSVs include `starts_only`, `du_dt` (temperature change per unit time) and `du_dkappa` (change per unit of normalized diffusivity). The [method and benchmark guide](docs/SpaceTimeHeat.md) includes the C++ replay API, assumptions, variance calculation and [five-seed results](docs/space-time-heat.csv).
+
 ## Solve a field interactively
 
 Start `PDESolver` with no arguments. Each prompt explains the choice and shows the current default in brackets. **Enter** accepts that value, **Q** quits, and invalid entries get another try. Heat and steady problems remember their method and sampling settings separately.
@@ -94,14 +116,15 @@ Start `PDESolver` with no arguments. Each prompt explains the choice and shows t
 | 5 · Advection–diffusion | Steady transport along Z with diffusion in all directions. | Signed Péclet number, default **2**. Try **−2** to reverse the flow. Strong drift can increase noise. |
 | 6 · Anisotropic diffusion | Diffusivity along Y differs from X and Z. | Positive Y/X ratio, default **4**. Use **1** for equal diffusivity. |
 | 7 · Heat | Time-dependent diffusion in a 3D volume. | See [heat playback](#heat-playback). |
+| 8 · Boundary heating | Surface step or pulse with uniform initial temperature. | See [boundary heating and replay](#boundary-heating-and-replay). |
 
-Each example supplies boundary values from a known solution so you can measure the numerical error. Changing a coefficient also changes the example's boundary data. Examples 4–7 use the longest half-extent of the mesh to define normalized coordinates. See the [equations and reference functions](docs/Method.md#additional-equations).
+Examples 1–7 supply boundary values from a known solution so you can measure the numerical error. Changing a coefficient also changes the example's boundary data. Examples 4–8 use the longest half-extent of the mesh to define normalized coordinates. See the [equations and reference functions](docs/Method.md#additional-equations).
 
 | Prompt | First run | How to choose |
 | --- | --- | --- |
 | Mesh | 1 · Spot | Choose `1` for [Spot](scenes/mesh/spot_smooth.obj), `2` for the cube or paste a closed OBJ file path. Paths may contain spaces. |
 | Problem | 1 · Harmonic | Choose a number above. Problems 4–6 ask for an extra coefficient. Heat has its own settings. |
-| Method | 1 · WoP for steady, 2 · WoS for heat | `1` shares samples across points with Walk on Probes. `2` starts independent walks at each point with Walk on Spheres. |
+| Method | 1 · WoP for steady, 2 · WoS for heat, 3 · ST-WoP for boundary heating | `1` shares paths across points. `2` starts independent walks at each point. `3` also shares paths across edits. |
 | Image size, steady cases | 128 | Width and height in pixels, from 2 to 2048. Larger images take longer. |
 | Slice X | Mesh midpoint | Choose an X coordinate inside the displayed bounds or type `M` for the midpoint. The image is a YZ slice. Walks move in 3D. |
 | Walks | 32 steady, 128 heat | Paths per probe for WoP or per interior point for WoS. Increasing this usually reduces noise. |
@@ -127,7 +150,7 @@ With the same build, inputs and seed, changing the thread count gives the same f
 
 ![Screened Poisson in the MiniFB comparison window](docs/solver-preview.png)
 
-From left to right, MiniFB shows the **estimate**, **exact solution** and **absolute error**. The first two share a blue–teal–yellow scale. The error scale runs from dark blue at zero through red to gold at the largest absolute error in the comparison. Black marks points outside the mesh. Press **1**, **2** or **3** for one field and **0** for all three.
+When a reference is available, MiniFB shows the **estimate**, **exact solution** and **absolute error** from left to right. The first two share a blue–teal–yellow scale. The error scale runs from dark blue at zero through red to gold at the largest absolute error in the comparison. Black marks points outside the mesh. Press **1**, **2** or **3** for one field and **0** for all three.
 
 The title shows the method and **root mean square error (RMSE)**. The terminal also reports the final mean and maximum absolute errors. Only interior samples count toward these statistics. WoP displays the estimate with reused exits.
 
@@ -200,8 +223,13 @@ Keep the scene alive while the solver uses its triangles. Pass `true` when loadi
 | [PDEProbes.h](source/PDEProbes.h) | Place probes and find nearby probes for both steady and heat walks. |
 | [PDESolver.cpp](source/PDESolver.cpp) | Classify queries, trace steady walks, accumulate moments and reconstruct the field. |
 | [PDEThreads.h](source/PDEThreads.h) | Distribute queries or paths across CPU threads with one atomic counter and join the workers. |
+| [PDEConsole.h](source/PDEConsole.h), [PDEOptions.cpp](source/PDEOptions.cpp), [PDEPrompts.cpp](source/PDEPrompts.cpp) | Share settings and input validation between command-line flags and the guided menu. |
 | [HeatSolver.cpp](source/HeatSolver.cpp), [HeatWalk.h](source/HeatWalk.h) | Sample exit times and initial positions and trace WoS paths across frames. |
 | [HeatProbes.cpp](source/HeatProbes.cpp) | Connect points to shared exits, track travel times and reuse the remaining paths. |
+| [HeatBall.cpp](source/HeatBall.cpp) | Build and verify the conditional exit-time distribution in the unit ball. |
+| [HeatPaths.cpp](source/HeatPaths.cpp), [SpaceTimeHeat.h](source/SpaceTimeHeat.h), [SpaceTimeHeat.cpp](source/SpaceTimeHeat.cpp) | Trace a compact cache and evaluate new schedules, times and sensitivities. |
+| [HeatDemo.cpp](source/HeatDemo.cpp), [HeatPulse.cpp](source/HeatPulse.cpp) | Run the heat examples and compute the cube reference independently. |
+| [TestHeatBall.cpp](tests/TestHeatBall.cpp), [TestSpaceTimeHeat.cpp](tests/TestSpaceTimeHeat.cpp), [HeatBenchmark.cpp](benchmarks/HeatBenchmark.cpp) | Validate the kernel and replay, then compare methods across seeds. |
 | [PDESampler.h](source/PDESampler.h) | Sample centered and off-center sphere exits reproducibly. |
 | [PDEKernel.h](source/PDEKernel.h) | Compute screened exit weights and the radial factors for probe reconstruction. |
 | [PDEImage.cpp](source/PDEImage.cpp), [PDEPreview.cpp](source/PDEPreview.cpp) | Measure error, write optional exports and draw the comparison in MiniFB. |
