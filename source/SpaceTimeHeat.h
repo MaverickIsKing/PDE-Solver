@@ -4,12 +4,17 @@
 
 namespace HeatPaths { struct Cache; }
 
-// Transient Dirichlet data on a fixed mesh, with uniform initial value.
-// Trace once, then change the times, diffusivity and boundary without the
-// scene or BVH. Use PDESolver::SolveHeat for nonuniform initial data.
+// Transient Dirichlet data on a fixed mesh. Neither replay mode needs
+// the scene or BVH after construction.
 class SpaceTimeHeat
 {
 public:
+	enum class Storage
+	{
+		Boundary, // Compact delays and boundary feet for uniform initial data.
+		Interior  // Also record centered spheres for arbitrary initial values.
+	};
+
 	struct Settings
 	{
 		int walks = 128; // Launches per probe.
@@ -35,7 +40,7 @@ public:
 	{
 		size_t probes = 0;
 		uint64_t paths = 0, reused = 0, steps = 0;
-		size_t bytes = 0; // Payload of the geometry cache, excludes shared kernel table.
+		size_t bytes = 0; // Geometry payload, excluding allocator overhead and shared kernel tables.
 	};
 
 	enum class Normalization
@@ -51,8 +56,15 @@ public:
 		std::vector<std::vector<double>> rate, diffusivityDerivative;
 	};
 
-	SpaceTimeHeat(const PDESolver& solver, const std::vector<Vector3d>& points, const Settings& settings);
+	SpaceTimeHeat(const PDESolver& solver, const std::vector<Vector3d>& points, const Settings& settings,
+	              Storage storage = Storage::Boundary);
 	const Stats& GetStats() const;
+
+	// Requires Storage::Interior. Use finite, nondecreasing, nonnegative
+	// times and positive world-space diffusivity. Both callbacks may run
+	// on multiple workers. At time zero the initial value takes precedence.
+	PDESolver::HeatResult EvaluateField(const PDESolver::HeatProblem& problem, const std::vector<double>& times,
+	                                    double diffusivity) const;
 
 	// Times are nonnegative and nondecreasing, in physical units. At t=0
 	// return the initial value even on the shell. At a boundary jump, shell

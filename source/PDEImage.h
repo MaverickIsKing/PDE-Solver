@@ -10,6 +10,7 @@ public:
 	PDEImage(const PDESlice& slice, const PDESolver::Result& result,
 	         const std::function<double(const Vector3d&)>& reference, double time = -1);
 	static void ShareScales(std::vector<PDEImage>& frames);
+	static void PrintAnimationStats(const std::vector<PDEImage>& frames);
 	void SetSensitivities(std::vector<double> rate, std::vector<double> diffusivity);
 	void PrintStats() const;
 	void Save(const std::filesystem::path& prefix) const;

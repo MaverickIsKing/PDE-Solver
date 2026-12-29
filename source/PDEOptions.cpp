@@ -31,20 +31,24 @@ For scripted runs:
   --off T                     Pulse only. Stop after onset (0.1), or 0 for a sustained step
   --profile uniform|ramp      Pulse only. Unit boundary or a rise along +Z (uniform)
   --slice X                   Object-space x coordinate (default: box midpoint)
-  --walks N                   Paths per query (WoS) or probe (WoP). Steady 32, heat 128
+  --walks N                   Per point for WoS, per probe for WoP and ST-WoP (32 steady, 128 heat)
   --epsilon E                 Boundary tolerance in OBJ units (0.0005)
   --seed N                    Unsigned 64-bit seed (1)
   --threads N                 CPU threads, from 1 to the hardware thread count (default: all)
   --save yes|no               Save both files, final frame for heat (yes for scripted runs)
   --out PREFIX                Write PREFIX.csv and PREFIX.bmp (field)
 
-Boundary heating starts from zero. Space-time Walk on Probes (stwop)
-is available for pulse only. It integrates travel time to a shared exit
-and caches the remaining delay and boundary point of each walk.
-In guided mode you can edit the pulse and replay it without new walks.
-Choose cube for exact errors. Other meshes show the estimated field.
-ST-WoP CSVs include du_dt and du_dkappa for time and normalized diffusivity.
+Space-time Walk on Probes (stwop) works with both heat cases.
+  heat   Start with a Gaussian hot spot. Cache interior spheres as well
+         as exits to sample a nonuniform initial field. All meshes have
+         an exact Gaussian reference.
+  pulse  Start from zero. Cache delays and boundary points for surface
+         heating. Choose cube for exact errors. Other meshes show estimates.
+         ST-WoP pulse CSVs include du_dt and du_dkappa sensitivities.
+In guided mode, edit the clock and replay without retracing the mesh.
 
+  PDESolver --mesh spot --case heat --method stwop --walks 60 --save no
+  PDESolver --mesh cube --case heat --method stwop --walks 23 --save no
   PDESolver --mesh cube --case pulse --method stwop --on 0.02 --off 0.14 --profile ramp
   PDESolver --mesh spot --case pulse --off 0 --save no
 )";
@@ -197,21 +201,15 @@ void SetOption(Config& c, const std::string& key, const std::string& value)
 	}
 	else if (key == "--method")
 	{
-		if (c.kind == PULSE && (value == "3" || value == "stwop" || value == "ST-WoP"))
-		{
-			c.integrated = true;
-			c.Sampling().method = PDESolver::WALK_ON_PROBES;
-			return;
-		}
-		if (value == "1" || value == "wop" || value == "WoP")
+		if (c.IsHeat() && (value == "3" || value == "stwop" || value == "ST-WoP"))
+			c.Sampling().method = PDESolver::SPACE_TIME_WALK_ON_PROBES;
+		else if (value == "1" || value == "wop" || value == "WoP")
 			c.Sampling().method = PDESolver::WALK_ON_PROBES;
 		else if (value == "2" || value == "wos" || value == "WoS")
 			c.Sampling().method = PDESolver::WALK_ON_SPHERES;
 		else
-			throw std::invalid_argument(c.kind == PULSE ? "Choose 1 (wop), 2 (wos) or 3 (stwop)." :
-			                            "Choose 1 (wop) or 2 (wos). ST-WoP requires case 8 (pulse).");
-		if (c.kind == PULSE)
-			c.integrated = false;
+			throw std::invalid_argument(c.IsHeat() ? "Choose 1 (wop), 2 (wos) or 3 (stwop)." :
+			                            "Choose 1 (wop) or 2 (wos). ST-WoP requires case 7 or 8.");
 	}
 	else if (key == "--case")
 	{

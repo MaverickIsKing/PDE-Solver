@@ -1,6 +1,7 @@
 #include "HeatWalk.h"
 #include "PDEThreads.h"
 #include "PDESampler.h"
+#include "SpaceTimeHeat.h"
 #include <optional>
 #include <stdexcept>
 
@@ -149,7 +150,8 @@ PDESolver::HeatResult PDESolver::SolveHeat(const HeatProblem& problem, const std
                                            const HeatOptions& options) const
 {
 	const auto& sampling = options.sampling;
-	if (sampling.method != WALK_ON_SPHERES && sampling.method != WALK_ON_PROBES)
+	if (sampling.method != WALK_ON_SPHERES && sampling.method != WALK_ON_PROBES &&
+	    sampling.method != SPACE_TIME_WALK_ON_PROBES)
 		throw std::invalid_argument("Unknown heat walk method.");
 	if (!problem.initial || !problem.boundary || !(options.diffusivity > 0) || !(options.duration > 0) ||
 	    !std::isfinite(options.diffusivity) || !std::isfinite(options.duration) ||
@@ -157,16 +159,21 @@ PDESolver::HeatResult PDESolver::SolveHeat(const HeatProblem& problem, const std
 	    !std::isfinite(sampling.epsilon) || sampling.epsilon <= 0)
 		throw std::invalid_argument("Invalid heat problem, time settings, walk count or epsilon");
 
-	HeatResult result;
-	result.frames.resize(options.frames);
 	std::vector<double> times(options.frames);
 	for (int i = 0; i < options.frames; ++i)
-	{
 		times[i] = options.duration * (double(i) / (options.frames - 1));
-		result.frames[i].values.resize(points.size());
+	if (sampling.method == SPACE_TIME_WALK_ON_PROBES)
+	{
+		const SpaceTimeHeat cache(*this, points, {sampling.walks, sampling.epsilon, sampling.seed, options.workers},
+		                          SpaceTimeHeat::Storage::Interior);
+		return cache.EvaluateField(problem, times, options.diffusivity);
 	}
+	HeatResult result;
+	result.frames.resize(options.frames);
+	for (auto& frame : result.frames)
+		frame.values.resize(points.size());
 
-	// Both methods share exact time-zero data and the same boundary shell.
+	// Use exact time-zero data and the same boundary shell for each method.
 	std::vector<PDEProbes::Query> interior;
 	for (size_t q = 0; q < points.size(); ++q)
 	{

@@ -338,15 +338,31 @@ double Law::Quantile(double probability) const
 		else
 			hi = mid;
 	}
-	double a = Time(lo), b = Time(hi);
-	for (int i = 0; i < 32; ++i)
+	// Reuse the two endpoint values while inverting the same monotone
+	// Hermite segment as Evaluate. Safeguard Newton near a flat tail.
+	const Value left = At(lo), right = At(hi);
+	const auto& bin = bins[lo];
+	const double delta = right.cdf - left.cdf;
+	if (delta <= 0)
+		return Time(hi);
+	const double a = bin.width * left.density;
+	const double b = 3 * delta - 2 * a - bin.width * right.density;
+	const double c = a + bin.width * right.density - 2 * delta;
+	double lower = 0, upper = 1;
+	double u = std::clamp((probability - left.cdf) / delta, 0.0, 1.0);
+	for (int i = 0; i < 40; ++i)
 	{
-		const double mid = (a + b) * 0.5;
-		if (Evaluate(mid).cdf < probability)
-			a = mid;
+		const double error = left.cdf - probability + u * (a + u * (b + u * c));
+		if (std::abs(error) < 1e-14 * delta)
+			break;
+		if (error < 0)
+			lower = u;
 		else
-			b = mid;
+			upper = u;
+		const double slope = a + u * (2 * b + 3 * u * c);
+		const double next = slope > 0 ? u - error / slope : lower;
+		u = next > lower && next < upper ? next : 0.5 * (lower + upper);
 	}
-	return (a + b) * 0.5;
+	return bin.start + u * bin.width;
 }
 } // namespace HeatBall

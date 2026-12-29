@@ -61,6 +61,8 @@ PDESolver::Problem GetProblem(const Config& c, const AABB& box)
 // The comparison frames borrow both the slice and the numerical results.
 void Present(const Config& c, bool interactive, const std::vector<PDEImage>& frames)
 {
+	if (c.IsHeat())
+		PDEImage::PrintAnimationStats(frames);
 	frames.back().PrintStats();
 	if (c.saveFiles)
 		frames.back().Save(c.out);
@@ -79,28 +81,24 @@ void Present(const Config& c, bool interactive, const std::vector<PDEImage>& fra
 bool RunHeat(Config& c, const PDESolver& solver, const PDESlice& slice, bool interactive)
 {
 	HeatDemo demo(solver, slice);
-	auto options = c.heat;
-	options.workers = c.workers;
-	if (c.kind == HEAT)
-	{
-		Present(c, interactive, demo.Gaussian(options));
-		return true;
-	}
 	const auto cubePath = c.meshDirectory / "cube.obj";
-	const bool cube = fs::is_regular_file(cubePath) && fs::equivalent(c.mesh, cubePath);
+	const bool cube = c.kind == PULSE && fs::is_regular_file(cubePath) && fs::equivalent(c.mesh, cubePath);
 	for (;;)
 	{
-		options.sampling = c.pulseSampling;
-		Present(c, interactive, demo.Pulse(options, c.pulse, {c.integrated, cube, c.saveFiles}));
-		if (!interactive || !c.integrated)
+		auto options = c.heat;
+		options.workers = c.workers;
+		options.sampling = c.Sampling();
+		if (c.kind == HEAT)
+			Present(c, interactive, demo.Gaussian(options));
+		else
+			Present(c, interactive, demo.Pulse(options, c.pulse, {cube, c.saveFiles}));
+		if (!interactive || !c.IsIntegrated())
 			return true;
 		const auto replay = AskReplay(c);
 		if (!replay)
 			return false;
 		if (!*replay)
 			return true;
-		options = c.heat;
-		options.workers = c.workers;
 	}
 }
 

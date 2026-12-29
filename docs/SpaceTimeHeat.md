@@ -2,6 +2,8 @@
 
 The question behind this experiment is whether we can share a **boundary response** across nearby points, observation times and edits to the heater. Choose problem **8** and method **3** in the terminal. Use the bundled cube for an analytic comparison, or Spot for a curved boundary. The [measurements](#measurements) include the cost of tracing and of evaluating the stored paths.
 
+For **problem 7** or a spatially varying initial temperature, see [ST-WoP for nonuniform heat](GaussianHeat.md). That mode retains the spheres along each path and samples the interior temperature when time runs out. The compact boundary cache described below remains the default for problem 8.
+
 ## Problem and API
 
 We solve $\partial_t u=\kappa\Delta u$ in a fixed, closed 3D domain with constant $\kappa>0$, a uniform initial value $b$ and a sequence of Dirichlet changes
@@ -10,7 +12,7 @@ $$
 u(Y,t) = b + \sum_j g_j(Y)\,\mathbf{1}_{t\ge\theta_j}.
 $$
 
-Each jump has a nonnegative time and a signed spatial amplitude. A pulse is a positive change followed by its negative. The two changes can also have different spatial profiles. A uniform shift of the initial and boundary temperatures needs no new paths. For arbitrary initial fields or continuous boundary functions use [SolveHeat](../source/PDESolver.h) and the [sampled methods](Method.md#walk-on-probes-for-heat).
+Each jump has a nonnegative time and a signed spatial amplitude. A pulse is a positive change followed by its negative. The two changes can also have different spatial profiles. A uniform shift of the initial and boundary temperatures needs no new paths. Use [`EvaluateField` with `Storage::Interior`](GaussianHeat.md#replaying-an-initial-field) for arbitrary initial fields or continuous boundary functions. [`SolveHeat`](../source/PDESolver.h) accepts those functions for all three heat methods.
 
 ```cpp
 #include "SpaceTimeHeat.h"
@@ -162,4 +164,4 @@ Method order rotates across seeds. Timings exclude mesh loading, slice generatio
 
 ## Scope of the research comparison
 
-The fixed probes build on [Huang et al., Probe-based Walk on Spheres for Efficient Path Reusing](https://t7imal.github.io/projects/2026wop/). Related work already studies shared walks across space and time, including [Liao and Li, Constellations of Clusters](https://arxiv.org/abs/2612.21450). This implementation tests conditional clock integration, a replayable geometry cache and response sensitivities. The measurements compare the three local CPU methods. Claims of priority, comparisons with other published implementations and convergence for general nonuniform initial fields are outside this experiment.
+The fixed probes build on [Huang et al., Probe-based Walk on Spheres for Efficient Path Reusing](https://t7imal.github.io/projects/2026wop/). Related work already studies shared walks across space and time, including [Liao and Li, Constellations of Clusters](https://arxiv.org/abs/2612.21450). This implementation tests conditional clock integration, a replayable geometry cache and response sensitivities. The measurements compare the three local CPU methods. Claims of priority and comparisons with other published implementations are outside this experiment. [Case 7](GaussianHeat.md) tests nonuniform initial fields separately.

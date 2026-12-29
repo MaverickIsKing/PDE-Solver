@@ -42,12 +42,14 @@ struct Config
 	int heatSize = 80;
 	PDESolver::HeatOptions heat;
 	HeatPulse::Schedule pulse;
-	PDESolver::Options pulseSampling{PDESolver::WALK_ON_PROBES, 128};
-	bool integrated = true;
+	PDESolver::Options pulseSampling{PDESolver::SPACE_TIME_WALK_ON_PROBES, 128};
 
 	// Keep the three method menus independent across guided runs.
 	bool IsHeat() const { return kind == HEAT || kind == PULSE; }
-	bool IsIntegrated() const { return kind == PULSE && integrated; }
+	bool IsIntegrated() const
+	{
+		return IsHeat() && (kind == PULSE ? pulseSampling : heat.sampling).method == PDESolver::SPACE_TIME_WALK_ON_PROBES;
+	}
 	PDESolver::Options& Sampling() { return kind == PULSE ? pulseSampling : kind == HEAT ? heat.sampling : options; }
 	const char* MethodName() const
 	{

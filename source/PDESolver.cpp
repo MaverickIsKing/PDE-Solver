@@ -260,6 +260,8 @@ PDESolver::Result PDESolver::Solve(const Problem& problem, const std::vector<Vec
 {
 	if (!workers)
 		throw std::invalid_argument("Use at least one CPU worker.");
+	if (options.method != WALK_ON_SPHERES && options.method != WALK_ON_PROBES)
+		throw std::invalid_argument("Choose WoS or WoP for steady problems.");
 	Result result;
 	const Equation eq(problem);
 	auto interior = ClassifyQueries(mBVH, problem, points, options, result);

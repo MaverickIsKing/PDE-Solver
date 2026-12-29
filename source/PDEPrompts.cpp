@@ -92,7 +92,7 @@ bool OutputExists(const fs::path& prefix)
 bool AskSave(Config& c)
 {
 	// Saving is opt-in for each solve, even when reusing the last settings.
-	if (c.IsIntegrated())
+	if (c.kind == PULSE && c.IsIntegrated())
 		std::cout << "\nThe CSV also shows how temperature changes with time and normalized diffusivity.\n";
 	const auto save = AskYesNo(c.IsHeat() ?
 	    "\nSave the final heat frame as BMP and CSV? Press Enter to skip saving." :
@@ -167,12 +167,12 @@ bool AskSettings(Config& c, const AABB& box)
 	         "4  Screened Poisson pulls the field toward an equilibrium of 0.2.\n"
 	         "5  Advection-diffusion transports the field along the Z axis.\n"
 	         "6  Anisotropic diffusion changes how fast the field spreads along Y.\n"
-	         "7  Heat equation follows a hot spot as it diffuses over time.\n"
+	         "7  Heat equation follows a Gaussian hot spot. Use ST-WoP to replay time settings.\n"
 	         "8  Boundary heating switches a surface heater on and off. Try ST-WoP for fast replay."))
 		return false;
 	std::string methods = "1  Walk on Probes (WoP) shares samples across points.\n"
 	                      "2  Walk on Spheres (WoS) starts independent walks at each point.";
-	if (c.kind == PULSE)
+	if (c.IsHeat())
 		methods += "\n3  Space-time Walk on Probes (ST-WoP) shares paths across points, frames and edits.";
 	const std::string number = c.IsIntegrated() ? "3 " : c.Sampling().method == PDESolver::WALK_ON_PROBES ? "1 " : "2 ";
 	if (!Ask(c, "--method", "Method", number + c.MethodName(), methods))
@@ -190,7 +190,14 @@ bool AskSettings(Config& c, const AABB& box)
 		return false;
 	if (c.IsHeat())
 	{
-		if (c.IsIntegrated())
+		if (c.kind == HEAT && c.IsIntegrated())
+			std::cout << "\nST-WoP samples the initial heat inside each probe and weights the paths that leave it.\n"
+			          << "It stores spheres along each path. More walks use more memory.\n"
+			          << "For similar animation error to 128 WoS walks at the default settings,\n"
+			          << "try 60 walks per probe on Spot or 23 on the cube.\n"
+			          << "After playback, change the time settings or diffusivity without retracing the mesh.\n"
+			          << "The preview compares every frame with the exact Gaussian.\n";
+		else if (c.IsIntegrated())
 			std::cout << "\nST-WoP integrates travel time inside a probe and stores the remaining delay and boundary point.\n"
 			          << "After playback, edit heating or time settings without retracing the mesh.\n";
 		else
@@ -223,7 +230,7 @@ bool AskSettings(Config& c, const AABB& box)
 	}
 
 	const auto& sampling = c.Sampling();
-	const bool probes = sampling.method == PDESolver::WALK_ON_PROBES;
+	const bool probes = sampling.method != PDESolver::WALK_ON_SPHERES;
 	if (!Ask(c, "--walks", probes ? "Walks per probe" : "Walks per point", sampling.walks,
 	         "Choose at least 1 path. More walks usually reduce noise but take longer."))
 		return false;
@@ -242,10 +249,11 @@ bool AskSettings(Config& c, const AABB& box)
 
 std::optional<bool> AskReplay(Config& c)
 {
-	const auto edit = AskYesNo("\nEdit the pulse or time settings and replay the same cached paths?");
+	const auto edit = AskYesNo(c.kind == HEAT ? "\nEdit Gaussian time settings and replay the same cached paths?" :
+	                                          "\nEdit the pulse or time settings and replay the same cached paths?");
 	if (!edit.value_or(false))
 		return edit;
-	if (!AskClock(c) || !AskPulse(c) || !AskSave(c))
+	if (!AskClock(c) || (c.kind == PULSE && !AskPulse(c)) || !AskSave(c))
 		return std::nullopt;
 	return true;
 }

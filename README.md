@@ -2,7 +2,7 @@
 
 `PDESolver` uses Monte Carlo walks to solve steady fields and the time-dependent heat equation on closed 3D triangle meshes. It shares the scene objects, primitives, ray queries and BVH design of [MaverickRenderer](https://github.com/MaverickIsKing/MaverickRenderer). MiniFB displays the estimate, the exact solution and the absolute error.
 
-**Try the heat equation.** Press Enter for Spot, choose **7** at the problem prompt, then choose **1** for Walk on Probes or **2** for Walk on Spheres. Press Enter for the remaining settings.
+**Try Gaussian heat.** Press Enter for Spot, choose **7** at the problem prompt, then choose **3** for [space-time Walk on Probes](docs/GaussianHeat.md). Press Enter through the remaining settings. After playback press **Esc**, then **Y** to change the time settings and replay the paths. Choose **1** for the original WoP or **2** for WoS.
 
 **Try [space-time Walk on Probes](#boundary-heating-and-replay).** Choose **2** for the cube, **8** for boundary heating and **3** for ST-WoP. After playback press **Esc**, then **Y** to edit the heater and replay the same paths.
 
@@ -48,12 +48,13 @@ cmake --build build/headless --parallel
 
 ## Heat playback
 
-Option **7** uses the same method menu as the six steady problems. The walk samples the initial temperature if it runs out of time inside a sphere, or the boundary temperature if it reaches the surface first.
+Option **7** starts with a Gaussian hot spot. A walk that runs out of time inside a sphere samples the initial temperature there. A walk that reaches the surface first samples the boundary temperature at the remaining time.
 
 | Method | How heat is sampled |
 | --- | --- |
 | **1 · [Walk on Probes](docs/heat-probes.gif)** | Nearby points share paths from fixed probe surfaces. Each point samples its own travel time to a shared exit. The terminal reports probe counts, reused exits and RMSE with and without reuse. |
 | **2 · [Walk on Spheres](docs/heat-playback.gif)** | Each point launches its own paths. This is the first-run default for heat. |
+| **3 · [Space-time Walk on Probes](docs/GaussianHeat.md)** | ST-WoP weights the paths that leave a probe and samples the heat that stays inside it. It stores the spheres along shared paths so you can change diffusivity, end time and frame count without tracing the mesh again. |
 
 The initial hot spot is a Gaussian centered at the slice sample farthest from the mesh boundary. Walks explore all three dimensions. The solver reuses each path across display times, so the same seed gives the same final field at any frame count. MiniFB compares every frame with the [analytic heat solution](docs/Method.md#time-dependent-heat-equation).
 
@@ -64,13 +65,13 @@ The initial hot spot is a Gaussian centered at the slice sample farthest from th
 | Frames | 61 | Choose 2–241 snapshots including both endpoints. More frames smooth playback. |
 | Heat image size | 80 | Choose 8–160 pixels per side. Larger images sample more points on the slice. |
 | Slice X | Midpoint | Select the section to display and the plane containing the initial hot spot. |
-| Walks | 128 | Launches per probe for WoP or per point for WoS. Try 32 for a quick preview or 512 to reduce sampling noise. |
+| Walks | 128 | Launches per probe for WoP and ST-WoP or per point for WoS. Try 32 for a quick preview. The ST-WoP cache grows with the number of launches. |
 | Boundary tolerance | 0.0005 | Project to the nearest triangle when this close in mesh units. Smaller values usually require more sphere jumps. |
 | Seed | 1 | Repeat a run or change the seed to sample different paths. |
 
-On Spot at 80 × 80 with 61 frames and seed 1, WoP used 393 probes for 2,314 points. Reusing 26,008 intermediate exits reduced final RMSE from 0.01031 to 0.00773. WoS reached 0.00779. Both used the default walk count. In this run on Apple Silicon, WoP took about 1.9 seconds and WoS took 0.9 seconds. WoP launched fewer paths, but sampling the travel time to each shared exit added work. Results depend on the mesh, settings and seed.
+For roughly the animation error of 128 WoS walks per point, try **60 ST-WoP walks per probe on Spot** or **23 on the cube** with the other defaults. In a [six-seed check](docs/GaussianHeat.md#whole-walk-counts-for-the-cli), the three methods came within 1.6% of the WoS error on both meshes. The [case 7 comparison](docs/GaussianHeat.md#matched-accuracy) includes the full animation, the final frame and a snapshot-only run, counts table setup and tracing, and reports replay time separately.
 
-MiniFB plays the computed frames and holds the final one. The window title shows the simulation time and current RMSE. The temperature and error scales stay fixed throughout playback.
+MiniFB plays the computed frames and holds the final one. The window title shows the simulation time and current RMSE. The terminal reports **Animation RMSE** over all points and positive times, followed by the final frame's error. The temperature and error scales stay fixed throughout playback.
 
 | Key | Action |
 | --- | --- |
@@ -81,7 +82,13 @@ MiniFB plays the computed frames and holds the final one. The window title shows
 | **0** | Return to the comparison. |
 | **Esc** | Close the window and return to the terminal. |
 
-Interactive saving defaults to **No**. Choose **Y** to save the **final** heat frame as a BMP and a CSV with a `time` column. WoP also saves `starts_only`. For unattended runs, use `--case heat --method wop` or `--case heat --method wos`. Both accept `--walks`, `--epsilon`, `--seed`, `--threads`, `--diffusivity`, `--duration`, `--frames`, `--size` and `--slice`.
+Interactive saving defaults to **No**. Choose **Y** to save the **final** heat frame as a BMP and a CSV with a `time` column. Both probe methods also save `starts_only`, the estimate before using other probes' exits. At the ST-WoP replay prompt, **Y** reopens the clock and save settings. Mesh, slice, tolerance, walk count and seed stay fixed.
+
+For an unattended run, use `--method stwop`, `wop` or `wos`. All three accept `--walks`, `--epsilon`, `--seed`, `--threads`, `--diffusivity`, `--duration`, `--frames`, `--size` and `--slice`.
+
+```sh
+./build/PDESolver --mesh spot --case heat --method stwop --walks 60 --out results/gaussian
+```
 
 ## Boundary heating and replay
 
@@ -105,7 +112,7 @@ The bundled cube has an analytic reference for both profiles. On Spot and other 
 
 ## Solve a field interactively
 
-Start `PDESolver` with no arguments. Each prompt explains the choice and shows the current default in brackets. **Enter** accepts that value, **Q** quits, and invalid entries get another try. Heat and steady problems remember their method and sampling settings separately.
+Start `PDESolver` with no arguments. Each prompt explains the choice and shows the current default in brackets. **Enter** accepts that value, **Q** quits, and invalid entries get another try. The steady, Gaussian heat and boundary heating menus remember their method and sampling settings separately.
 
 | Problem | Equation or behavior | Extra setting |
 | --- | --- | --- |
@@ -127,7 +134,7 @@ Examples 1–7 supply boundary values from a known solution so you can measure t
 | Method | 1 · WoP for steady, 2 · WoS for heat, 3 · ST-WoP for boundary heating | `1` shares paths across points. `2` starts independent walks at each point. `3` also shares paths across edits. |
 | Image size, steady cases | 128 | Width and height in pixels, from 2 to 2048. Larger images take longer. |
 | Slice X | Mesh midpoint | Choose an X coordinate inside the displayed bounds or type `M` for the midpoint. The image is a YZ slice. Walks move in 3D. |
-| Walks | 32 steady, 128 heat | Paths per probe for WoP or per interior point for WoS. Increasing this usually reduces noise. |
+| Walks | 32 steady, 128 heat | Paths per probe for either WoP method or per interior point for WoS. Increasing this usually reduces noise. |
 | Boundary tolerance | 0.0005 | Stop within this positive distance of the surface in mesh units. Smaller values typically require more steps. |
 | Seed | 1 | Use the same nonnegative integer to reproduce a run or change it to sample new paths. |
 | CPU threads | All available | Choose a count in the displayed range. Use `1` to run on one thread. The setting applies to steady and heat solves. |
@@ -142,7 +149,7 @@ Command-line runs skip the window and save by default. Use `--save no` for stati
 
 ### CPU threads
 
-Both WoS and WoP use the renderer’s [worker loop](source/PDEThreads.h) for all seven problems. Each CPU thread claims the next query or path from a shared counter. Press **Enter** at the CPU threads prompt to accept the displayed count. For scripts, `--threads 1` runs serially and omitting the flag uses all available hardware threads.
+All three methods use the renderer’s [worker loop](source/PDEThreads.h). Each CPU thread claims the next query or path from a shared counter. Press **Enter** at the CPU threads prompt to accept the displayed count. For scripts, `--threads 1` runs serially and omitting the flag uses all available hardware threads.
 
 With the same build, inputs and seed, changing the thread count gives the same field. Steady walks now assign a random stream to each query or probe launch, so their samples differ from earlier versions. [How the workers share paths](docs/Method.md#cpu-threads)
 
@@ -212,6 +219,8 @@ Keep the scene alive while the solver uses its triangles. Pass `true` when loadi
 
 `SolveHeat` accepts a slice or arbitrary interior points. In the C++ API `HeatOptions::diffusivity` is in world length squared per time unit. Set the walk count, seed and tolerance through `HeatOptions::sampling`. Both C++ entry points default to one worker. For thread-safe boundary and initial functions, use `solver.Solve(problem, points, options, workers)` for steady problems or set `HeatOptions::workers` for heat.
 
+Set `options.sampling.method = PDESolver::SPACE_TIME_WALK_ON_PROBES` for a single solve with nonuniform initial data. To reuse the cache, see the [field replay API](docs/GaussianHeat.md#replaying-an-initial-field) or the [compact pulse API](docs/SpaceTimeHeat.md#problem-and-api).
+
 `PDESolver::Problem` accepts a positive diagonal `diffusion` vector, nonnegative `absorption`, a `drift` vector and a scalar `source` in world coordinates. These coefficients are constant. Nonzero drift requires a zero source. All cases use Dirichlet boundary values.
 
 ## Where the extension lives
@@ -227,8 +236,10 @@ Keep the scene alive while the solver uses its triangles. Pass `true` when loadi
 | [HeatSolver.cpp](source/HeatSolver.cpp), [HeatWalk.h](source/HeatWalk.h) | Sample exit times and initial positions and trace WoS paths across frames. |
 | [HeatProbes.cpp](source/HeatProbes.cpp) | Connect points to shared exits, track travel times and reuse the remaining paths. |
 | [HeatBall.cpp](source/HeatBall.cpp) | Build and verify the conditional exit-time distribution in the unit ball. |
-| [HeatPaths.cpp](source/HeatPaths.cpp), [SpaceTimeHeat.h](source/SpaceTimeHeat.h), [SpaceTimeHeat.cpp](source/SpaceTimeHeat.cpp) | Trace a compact cache and evaluate new schedules, times and sensitivities. |
-| [HeatDemo.cpp](source/HeatDemo.cpp), [HeatPulse.cpp](source/HeatPulse.cpp) | Run the heat examples and compute the cube reference independently. |
+| [HeatPaths.cpp](source/HeatPaths.cpp), [SpaceTimeHeat.h](source/SpaceTimeHeat.h), [SpaceTimeHeat.cpp](source/SpaceTimeHeat.cpp) | Trace either cache and evaluate pulse schedules, times and sensitivities. |
+| [HeatField.cpp](source/HeatField.cpp), [HeatRadius.cpp](source/HeatRadius.cpp) | Replay arbitrary initial and boundary temperatures and sample conditional interior radii. |
+| [HeatDemo.cpp](source/HeatDemo.cpp), [HeatGaussian.cpp](source/HeatGaussian.cpp), [HeatPulse.cpp](source/HeatPulse.cpp) | Run the heat examples and compute the Gaussian and cube references. |
+| [TestHeatField.cpp](tests/TestHeatField.cpp), [GaussianBenchmark.cpp](benchmarks/GaussianBenchmark.cpp) | Check nonuniform replay and measure case 7 error and solve time. |
 | [TestHeatBall.cpp](tests/TestHeatBall.cpp), [TestSpaceTimeHeat.cpp](tests/TestSpaceTimeHeat.cpp), [HeatBenchmark.cpp](benchmarks/HeatBenchmark.cpp) | Validate the kernel and replay, then compare methods across seeds. |
 | [PDESampler.h](source/PDESampler.h) | Sample centered and off-center sphere exits reproducibly. |
 | [PDEKernel.h](source/PDEKernel.h) | Compute screened exit weights and the radial factors for probe reconstruction. |

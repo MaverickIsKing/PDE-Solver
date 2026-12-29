@@ -115,7 +115,7 @@ For each interior sample, let $e_i=\widehat u_i-u_i$. The MiniFB title reports t
 
 [SolveHeat](../source/HeatSolver.cpp) solves $\partial_t u=\kappa\Delta u$ with an initial temperature and time-dependent Dirichlet boundary values. The longest half-extent of the mesh is $L$. If the user enters diffusivity $D$, the program sets $\kappa=DL^2$ in world coordinates.
 
-The [heat example](../source/PDEMain.cpp) places a Gaussian at the interior slice sample $p_0$ farthest from the mesh. It starts with width $\sigma_0=0.15L$ and variance $v(t)=\sigma_0^2+2\kappa t$. The three-dimensional heat kernel gives the following reference field for a Gaussian of initial peak one. [University of New Mexico heat equation notes](https://math.unm.edu/~lorenz/463/h.pdf#page=69)
+The [heat example](../source/HeatGaussian.cpp) places a Gaussian at the interior slice sample $p_0$ farthest from the mesh. It starts with width $\sigma_0=0.15L$ and variance $v(t)=\sigma_0^2+2\kappa t$. The three-dimensional heat kernel gives the following reference field for a Gaussian of initial peak one. [University of New Mexico heat equation notes](https://math.unm.edu/~lorenz/463/h.pdf#page=69)
 
 $$
 u(p,t)=\left(\frac{\sigma_0^2}{v(t)}\right)^{3/2}
@@ -158,7 +158,7 @@ For $a<0.1$, the proposal is the length of a 3D Gaussian with component variance
 
 ### Reusing paths across display times
 
-For each pixel or probe, the solver traces one set of paths up to the last requested time. While a path is inside one sphere, every display time before that sphere's exit can use its own conditional initial sample. Once the path reaches the surface, each later frame uses the same projection with its own boundary time. A separate random stream replays the same variates for the interior samples. This keeps the sphere sequence independent of the number of frames and correlates adjacent estimates to reduce flicker.
+WoS and sampled WoP trace one set of paths up to the requested horizon. ST-WoP traces shared paths to the surface so that the end time can change later. While a path is inside one sphere, every display time before that sphere's exit can use its own conditional initial sample. Once the path reaches the surface, each later frame uses the same projection with its own boundary time. A separate random stream replays the same variates for the interior samples. This keeps the sphere sequence independent of the number of frames and correlates adjacent estimates to reduce flicker.
 
 The frames estimate temperatures at fixed times. The shared samples do not represent the trajectory of a single particle. More paths reduce sampling noise. The boundary tolerance controls projection bias.
 
@@ -182,7 +182,11 @@ The average of $h$ on every centered sub-sphere equals $h(a)$. The centered exit
 
 For a query at $s$, the contribution from exit $n$ has weight $P_s(n)$ for a uniform launch or $P_s(n)/P_a(n)$ for an intermediate exit sampled from $a$. The solver divides the weighted sum by the total weight. The CSV column `starts_only` uses uniform launches alone. Both estimates preserve a constant temperature. Self-normalization can introduce finite-sample bias, and shared samples correlate the estimates. Local connections project to the target when the remaining distance in unit coordinates falls below $\varepsilon/R$ clamped to $[10^{-9},10^{-3}]$.
 
-[Heat tests](../tests/TestHeat.cpp) check the exit-time distribution, conditional radii and directions, diffusion along X, time-dependent boundaries, constant temperatures, worker-count reproducibility and convergence on a Gaussian for both methods.
+[Heat tests](../tests/TestHeat.cpp) check the exit-time distribution, conditional radii and directions, diffusion along X, time-dependent boundaries, constant temperatures, worker-count reproducibility and convergence on a Gaussian for all three methods.
+
+### Nonuniform initial temperatures with space-time Walk on Probes
+
+Problem 7 offers ST-WoP as method 3. A path can still be inside the first probe at the observation time. In that case the solver samples the initial temperature from the absorbing heat kernel. For paths leaving the probe, it integrates the probability of reaching a shared exit within a sampled time interval. It then locates the sphere where the time runs out or reads the boundary at the remaining time. [The field guide](GaussianHeat.md) gives the estimator, API and measured comparison with WoS and sampled WoP.
 
 ### Boundary heating with space-time Walk on Probes
 

@@ -93,7 +93,7 @@ void TestBoundary(const PDESolver& solver, PDESolver::Method method)
 	{
 		const double t = options.duration * i / (options.frames - 1);
 		const auto& frame = heat.frames[i];
-		const bool probes = method == PDESolver::WALK_ON_PROBES;
+		const bool probes = method != PDESolver::WALK_ON_SPHERES;
 		Check(frame.probes == (probes ? 2u : 0u), "Off-center query did not share a probe");
 		Check(frame.paths == (probes ? 2u : 3u) * options.sampling.walks, "Wrong heat path count");
 		Check(frame.values[3] == exact({1, 0, 0}, t), "Incorrect boundary projection");
@@ -127,7 +127,7 @@ void TestGaussian(const PDESolver& solver, PDESolver::Method method)
 	options.sampling.walks = 16;
 	const auto few = solver.SolveHeat(problem, slice, options);
 	const double coarse = error(few);
-	if (method == PDESolver::WALK_ON_PROBES)
+	if (method != PDESolver::WALK_ON_SPHERES)
 	{
 		const auto& last = few.frames.back();
 		Check(last.probes > 0 && last.probes < slice.points.size(), "Missing shared heat probes");
@@ -157,7 +157,8 @@ void TestGaussian(const PDESolver& solver, PDESolver::Method method)
 	options.sampling.walks = 512;
 	const double fine = error(solver.SolveHeat(problem, slice, options));
 	Check(fine < 0.5 * coarse && fine < 0.008, "Gaussian error did not decrease with the walk count");
-	std::cout << (method == PDESolver::WALK_ON_PROBES ? "WoP" : "WoS")
+	std::cout << (method == PDESolver::SPACE_TIME_WALK_ON_PROBES ? "ST-WoP" :
+	              method == PDESolver::WALK_ON_PROBES ? "WoP" : "WoS")
 	          << " Gaussian heat RMSE at 16 and 512 walks: " << coarse << ", " << fine << '\n';
 }
 
@@ -187,7 +188,7 @@ try
 	const PDESolver solver(object);
 	TestHeatSampler();
 	TestConstantProbes(solver);
-	for (auto method : {PDESolver::WALK_ON_SPHERES, PDESolver::WALK_ON_PROBES})
+	for (auto method : {PDESolver::WALK_ON_SPHERES, PDESolver::WALK_ON_PROBES, PDESolver::SPACE_TIME_WALK_ON_PROBES})
 	{
 		TestBoundary(solver, method);
 		TestGaussian(solver, method);

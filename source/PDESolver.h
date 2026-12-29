@@ -26,7 +26,8 @@ public:
 	enum Method
 	{
 		WALK_ON_SPHERES,
-		WALK_ON_PROBES
+		WALK_ON_PROBES,
+		SPACE_TIME_WALK_ON_PROBES // Heat only. Integrate first-exit probabilities.
 	};
 
 	struct Problem

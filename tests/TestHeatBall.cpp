@@ -1,4 +1,5 @@
 #include "HeatBall.h"
+#include "HeatRadius.h"
 #include "PDEKernel.h"
 #include <limits>
 #include <stdexcept>
@@ -103,6 +104,83 @@ void TestInterpolation()
 	Check(worst < 0.0003 && slope < 0.05, "Kernel interpolation");
 }
 
+void TestClockTails()
+{
+	for (double r : {0., 0.41, 0.6})
+		for (double mu : {-1., 0.21, 0.99999, 1.})
+		{
+			const HeatBall::Law law(r, mu);
+			double previous = 0;
+			for (double p : {0., 1e-15, 1e-10, 1e-6, 1. / 256, 1. / 32, 0.125, 0.75,
+			                 0.999, 1. - 1e-10, std::nextafter(1., 0.), 1.})
+			{
+				const double t = law.Quantile(p);
+				Check(t >= previous && t <= HeatBall::Law::Saturation, "Inverted clock is not monotone");
+				Check(std::abs(law.Evaluate(t).cdf - p) < 1e-12, "Clock inversion in a tail");
+				previous = t;
+			}
+		}
+}
+
+// Direct integration of the absorbing radial law. At very short times
+// use the free Maxwell CDF, whose missing exit mass is below 1e-25.
+double RadiusCDF(double r, double t)
+{
+	const double pi = glm::pi<double>();
+	if (t <= 1.0 / 256)
+	{
+		const double x = r / (2 * std::sqrt(t));
+		return std::erf(x) - 2 * x * std::exp(-x * x) / std::sqrt(pi);
+	}
+	double mass = 0, value = 0;
+	for (int i = 1; i <= 48; ++i)
+	{
+		const double k = i * pi;
+		const double weight = std::exp(-(i * i - 1) * pi * pi * t);
+		mass += i % 2 ? weight : -weight;
+		value += weight * (std::sin(k * r) / k - r * std::cos(k * r));
+	}
+	return value / mass;
+}
+
+void TestSurvivingRadius()
+{
+	double worst = 0, second = 0;
+	constexpr int count = 4096;
+	for (double t : {1e-15, 0.003, 0.0042, 0.0183, 0.0451, 0.071, 0.0982, 0.12, 0.201, 0.47, 1.1, 8.})
+	{
+		Check(HeatBall::SurvivorRadius(0).At(t) == 0 && HeatBall::SurvivorRadius(1).At(t) == 1,
+		      "Surviving radius endpoints");
+		double previous = 0, moment = 0;
+		for (int j = 0; j < count; ++j)
+		{
+			const double p = (j + 0.5) / count;
+			const HeatBall::SurvivorRadius sample(p);
+			const double r = sample.At(t);
+			Check(r >= previous && r < 1 && sample.At(0) == 0, "Invalid surviving radius");
+			worst = std::max(worst, std::abs(RadiusCDF(r, t) - p));
+			moment += r * r;
+			previous = r;
+		}
+		double exact = 6 * t;
+		if (t > 1.0 / 256)
+		{
+			double mass = 0, value = 0;
+			for (int n = 1; n <= 48; ++n)
+			{
+				const double k = glm::pi<double>() * n;
+				const double weight = (n % 2 ? 1 : -1) * std::exp(-(n * n - 1) * glm::pi<double>() * glm::pi<double>() * t);
+				mass += weight;
+				value += weight * (1 - 6 / (k * k));
+			}
+			exact = value / mass;
+		}
+		second = std::max(second, std::abs(moment / count - exact));
+	}
+	std::cout << "Surviving radius max CDF error " << worst << " | second moment error " << second << '\n';
+	Check(worst < 0.0002 && second < 0.0001, "Surviving heat radius interpolation");
+}
+
 void TestInputs()
 {
 	const HeatBall::Law law(0, 1);
@@ -116,6 +194,8 @@ void TestInputs()
 	const double nan = std::numeric_limits<double>::quiet_NaN();
 	Check(invalid([] { HeatBall::Law(0.61, 0); }) && invalid([] { HeatBall::Law(0, -1.01); }) &&
 	      invalid([&] { law.Quantile(nan); }) && invalid([&] { law.Evaluate(nan); }), "Invalid kernel input");
+	Check(invalid([] { HeatBall::SurvivorRadius(-0.1); }) &&
+	      invalid([&] { HeatBall::SurvivorRadius(0.2).At(nan); }), "Invalid radius input");
 }
 } // namespace
 
@@ -126,6 +206,8 @@ try
 	TestMarginal();
 	TestTransform();
 	TestInterpolation();
+	TestClockTails();
+	TestSurvivingRadius();
 }
 catch (const std::exception& error)
 {

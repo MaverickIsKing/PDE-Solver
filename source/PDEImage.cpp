@@ -102,6 +102,20 @@ void PDEImage::ShareScales(std::vector<PDEImage>& frames)
 	}
 }
 
+void PDEImage::PrintAnimationStats(const std::vector<PDEImage>& frames)
+{
+	if (frames.size() < 2 || frames.back().mExact.empty())
+		return;
+	// All frames have the same points. Exclude the known initial data,
+	// matching GaussianBenchmark's pooled space-time error.
+	double sum = 0;
+	for (size_t i = 1; i < frames.size(); ++i)
+		sum += frames[i].mRMSE * frames[i].mRMSE;
+	const size_t count = frames.size() - 1;
+	std::cout << "Animation RMSE " << std::sqrt(sum / count) << " over " << count
+	          << (count == 1 ? " positive-time frame\n" : " positive-time frames\n");
+}
+
 void PDEImage::PrintStats() const
 {
 	if (mTime >= 0)

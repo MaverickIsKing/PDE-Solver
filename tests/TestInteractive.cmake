@@ -93,11 +93,11 @@ check_problem(4 screened --absorption -1 "" 4)
 check_problem(5 advection --drift nan -1.5 -1.5)
 check_problem(6 anisotropic --diffusion 0 2.5 2.5)
 
-# Exercise both heat methods, retry invalid selections and verify that
+# Exercise the original heat methods, retry invalid selections and verify that
 # --method also works before --case. Compare the actual exported samples.
 function(check_heat choice name unit columns)
     file(REMOVE "${work}/heat.csv" "${work}/heat.bmp")
-    run_session("2\n7\n3\n${choice}\n0\n\n-1\n0.15\n1\n7\n4\n24\nm\n0\n16\n-1\n0.001\n-1\n42\n1\ny\nheat\n\n")
+    run_session("2\n7\n4\n${choice}\n0\n\n-1\n0.15\n1\n7\n4\n24\nm\n0\n16\n-1\n0.001\n-1\n42\n1\ny\nheat\n\n")
     if(NOT transcript MATCHES "CPU 3D heat ${name} .*7 frames .*16 walks per ${unit} .*seed 42 .*CPU threads 1"
        OR NOT transcript MATCHES "Final time 0.15" OR NOT transcript MATCHES "paths shared across frames"
        OR NOT transcript MATCHES "Method \\[2 WoS\\]" OR NOT EXISTS "${work}/heat.bmp")
@@ -122,6 +122,34 @@ function(check_heat choice name unit columns)
 endfunction()
 check_heat(1 WoP probe "estimate,error,starts_only,time")
 check_heat(2 WoS query "estimate,error,time")
+
+# Case 7 can also retain the interior spheres. Change the horizon and
+# diffusivity and compare with a fresh scripted solve at different workers.
+file(REMOVE "${work}/gaussian.csv" "${work}/gaussian.bmp")
+string(CONCAT gaussian
+    "2\n7\n3\n0.1\n0.2\n9\n16\n\n12\n\n43\n1\n\n"
+    "y\n0.3\n0.37\n11\ny\ngaussian\n\n\n")
+run_session("${gaussian}")
+string(REGEX MATCHALL "Cache built in" gaussian_builds "${transcript}")
+list(LENGTH gaussian_builds gaussian_count)
+if(NOT gaussian_count EQUAL 1 OR NOT transcript MATCHES "CPU 3D heat ST-WoP .*11 frames .*12 walks per probe"
+   OR NOT transcript MATCHES "Animation RMSE .* over 10 positive-time frames"
+   OR NOT transcript MATCHES "Replaying cached exits" OR NOT transcript MATCHES "Starts-only RMSE"
+   OR transcript MATCHES "Heating starts|du_dkappa" OR NOT EXISTS "${work}/gaussian.bmp")
+    message(FATAL_ERROR "Gaussian ST-WoP replay failed\n${transcript}")
+endif()
+file(STRINGS "${work}/gaussian.csv" columns LIMIT_COUNT 1)
+if(NOT columns MATCHES "exact,estimate,error,starts_only,time$")
+    message(FATAL_ERROR "Unexpected Gaussian ST-WoP columns")
+endif()
+execute_process(COMMAND "${SOLVER}" --method stwop --size 16 --mesh cube --case heat
+    --duration 0.37 --diffusivity 0.3 --frames 11 --walks 12 --seed 43 --out scripted
+    WORKING_DIRECTORY "${work}" RESULT_VARIABLE status)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "${work}/gaussian.csv" "${work}/scripted.csv" RESULT_VARIABLE different)
+if(NOT status STREQUAL "0" OR different)
+    message(FATAL_ERROR "Replayed Gaussian differs from a new solve\n${transcript}")
+endif()
 
 # Keep all Monte Carlo defaults and decline saving. Use a small image to
 # keep the guided test fast even on Debug builds.
